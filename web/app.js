@@ -1214,15 +1214,51 @@ $('#theme').addEventListener('click', () => setTheme(document.documentElement.da
 
 const vp = $('#viewport');
 let drag = null;
-vp.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, tx: ui.tf.x, ty: ui.tf.y, moved: false }; });
+// Every finger (or the mouse) on the map: one pans, two pinch-zoom around their midpoint.
+const pts = new Map();
+let pinch = null;
+const zoomAt = (mx, my, k) => {
+  k = Math.min(2.5, Math.max(0.15, k));
+  ui.tf.x = mx - ((mx - ui.tf.x) / ui.tf.k) * k; ui.tf.y = my - ((my - ui.tf.y) / ui.tf.k) * k; ui.tf.k = k;
+};
+const startPinch = () => {
+  const [a, b] = [...pts.values()], r = vp.getBoundingClientRect();
+  pinch = { d: Math.hypot(b.x - a.x, b.y - a.y) || 1, k: ui.tf.k, mx: (a.x + b.x) / 2 - r.left, my: (a.y + b.y) / 2 - r.top, tx: ui.tf.x, ty: ui.tf.y };
+};
+vp.addEventListener('pointerdown', (e) => {
+  pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, tx: ui.tf.x, ty: ui.tf.y, moved: false };
+  else if (pts.size === 2) { startPinch(); if (drag) drag.moved = true; vp.classList.add('drag'); }   // a pinch is never a tap
+});
 window.addEventListener('pointermove', (e) => {
+  if (pts.has(e.pointerId)) pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && pts.size >= 2) {
+    const [a, b] = [...pts.values()], r = vp.getBoundingClientRect();
+    const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+    ui.tf = { k: pinch.k, x: pinch.tx + (mx - pinch.mx), y: pinch.ty + (my - pinch.my) };   // move with the fingers' midpoint...
+    zoomAt(mx, my, pinch.k * Math.hypot(b.x - a.x, b.y - a.y) / pinch.d);                    // ...then scale around it
+    applyTf(); return;
+  }
   if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
   if (!drag.moved && Math.hypot(dx, dy) < 4) return;
   drag.moved = true; vp.classList.add('drag');
   ui.tf.x = drag.tx + dx; ui.tf.y = drag.ty + dy; applyTf();
 });
+const liftPointer = (e) => {
+  if (!pts.delete(e.pointerId)) return false;
+  if (pts.size >= 2) { startPinch(); return true; }
+  if (pinch) {   // one finger left after a pinch: carry on panning from where it is, without counting as a tap
+    pinch = null;
+    const [p] = [...pts.values()];
+    if (p) drag = { x: p.x, y: p.y, tx: ui.tf.x, ty: ui.tf.y, moved: true };
+    return true;
+  }
+  return pts.size > 0;
+};
+window.addEventListener('pointercancel', (e) => { liftPointer(e); if (!pts.size) { drag = null; pinch = null; vp.classList.remove('drag'); } });
 window.addEventListener('pointerup', (e) => {
+  if (liftPointer(e)) return;   // other fingers are still down
   const d = drag; drag = null; vp.classList.remove('drag');
   if (!d || d.moved || !vp.contains(e.target)) return;
   const tog = e.target.closest('[data-tog]'), node = e.target.closest('.node');
@@ -1233,8 +1269,7 @@ window.addEventListener('pointerup', (e) => {
 vp.addEventListener('wheel', (e) => {
   e.preventDefault();
   const r = vp.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-  const k = Math.min(2.5, Math.max(0.15, ui.tf.k * Math.exp(-e.deltaY * 0.0015)));
-  ui.tf.x = mx - ((mx - ui.tf.x) / ui.tf.k) * k; ui.tf.y = my - ((my - ui.tf.y) / ui.tf.k) * k; ui.tf.k = k;
+  zoomAt(mx, my, ui.tf.k * Math.exp(-e.deltaY * 0.0015));
   applyTf();
 }, { passive: false });
 window.addEventListener('keydown', (e) => {
