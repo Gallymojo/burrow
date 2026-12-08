@@ -1,5 +1,7 @@
 import asyncio
+import hashlib
 import json
+import os
 import logging
 import secrets
 import time
@@ -216,6 +218,7 @@ async def notify(events, url=None):
 async def lifespan(app):
     store.load()
     history.load()
+    load_sessions()
     if not store.data.get("imported"):
         cfg = config.load()  # sources from a YAML config are taken over once, then managed in Settings
         if cfg:
@@ -243,7 +246,9 @@ async def no_stale_pages(request, call_next):
 
 
 @app.get("/api/state")
-async def get_state():
+async def get_state(request: Request):
+    if locked(request):
+        raise HTTPException(401, "Sign in first.")
     return state
 
 
@@ -251,12 +256,40 @@ async def get_state():
 
 COOKIE = "burrow_session"
 SESSION_DAYS = 30
-sessions = {}   # token -> expiry (in memory: a restart signs everyone out)
+sessions = {}   # sha256 of the token -> expiry; kept in sessions.json so an update does not sign everyone out
+SESSIONS = os.path.join(os.environ.get("BURROW_DATA", "data"), "sessions.json")
+
+
+def _digest(token):
+    return hashlib.sha256((token or "").encode()).hexdigest()
+
+
+def load_sessions():
+    try:
+        with open(SESSIONS) as f:
+            sessions.update({k: v for k, v in json.load(f).items() if v > time.time()})
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def save_sessions():
+    try:
+        tmp = SESSIONS + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump({k: v for k, v in sessions.items() if v > time.time()}, f)
+        os.replace(tmp, SESSIONS)
+    except OSError:
+        pass
+
+
+def locked(request):
+    """The whole site asks for the password, unless that is switched off or no password exists yet."""
+    return bool(store.data.get("admin")) and store.data.get("private", True) and not is_authed(request)
 failures = []   # times of recent wrong passwords
 
 
 def is_authed(request):
-    return sessions.get(request.cookies.get(COOKIE) or "", 0) > time.time()
+    return sessions.get(_digest(request.cookies.get(COOKIE)), 0) > time.time()
 
 
 def require_admin(request):
@@ -266,7 +299,8 @@ def require_admin(request):
 
 def start_session(response):
     token = secrets.token_urlsafe(32)
-    sessions[token] = time.time() + SESSION_DAYS * 86400
+    sessions[_digest(token)] = time.time() + SESSION_DAYS * 86400
+    save_sessions()
     response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict")
 
 
@@ -279,7 +313,7 @@ def save_or_fail():
 
 @app.get("/api/auth")
 async def auth_status(request: Request):
-    return {"configured": bool(store.data.get("admin")), "authed": is_authed(request)}
+    return {"configured": bool(store.data.get("admin")), "authed": is_authed(request), "private": store.data.get("private", True)}
 
 
 @app.post("/api/auth/setup")
@@ -310,7 +344,8 @@ async def auth_login(response: Response, body: dict = Body(...)):
 
 @app.post("/api/auth/logout")
 async def auth_logout(request: Request, response: Response):
-    sessions.pop(request.cookies.get(COOKIE) or "", None)
+    sessions.pop(_digest(request.cookies.get(COOKIE)), None)
+    save_sessions()
     response.delete_cookie(COOKIE)
     return {"ok": True}
 
@@ -387,7 +422,8 @@ async def list_sources(request: Request):
     return {"types": schema.TYPES, "sources": [public(s) for s in store.data["sources"]],
             "interval": store.data.get("interval", 30), "storage": {"ok": ok, "why": why},
             "webhook": store.data.get("webhook") or "", "notify_error": notify_state["error"],
-            "notify_after": store.data.get("notify_after", WAIT), "limits": limits()}
+            "notify_after": store.data.get("notify_after", WAIT), "limits": limits(),
+            "private": store.data.get("private", True)}
 
 
 @app.put("/api/settings")
@@ -399,6 +435,8 @@ async def save_settings(request: Request, body: dict = Body(...)):
             raise HTTPException(400, "The address must start with http:// or https://")
         store.data["webhook"] = url
         notify_state["error"] = None
+    if "private" in body:
+        store.data["private"] = bool(body["private"])
     try:
         if "notify_after" in body:
             store.data["notify_after"] = min(120, max(0, round(float(body["notify_after"]), 1)))
@@ -451,7 +489,7 @@ async def restore(request: Request, body: dict = Body(...)):
     if not isinstance(sources, list) or not all(isinstance(s, dict) and s.get("type") in TYPES and s.get("id") for s in sources):
         raise HTTPException(400, "That is not a Burrow backup file.")
     keep_admin = store.data.get("admin")
-    store.data.update({k: v for k, v in body.items() if k in ("sources", "interval", "links", "dismissed", "webhook", "notify", "notify_after", "limits", "muted")})
+    store.data.update({k: v for k, v in body.items() if k in ("sources", "interval", "links", "dismissed", "webhook", "notify", "notify_after", "limits", "muted", "private")})
     store.data["admin"] = body.get("admin") if isinstance(body.get("admin"), dict) else keep_admin
     store.data["imported"] = True
     save_or_fail()

@@ -693,7 +693,9 @@ function setView(v) {
 async function refresh() {
   try {
     const r = await fetch('api/state');
+    if (r.status === 401) return gate(true);
     S = await r.json();
+    gate(false);
     byId = new Map(S.nodes.map((n) => [n.id, n]));
     if (ui.selected && !byId.has(ui.selected)) ui.selected = null;
     render();
@@ -714,6 +716,21 @@ async function api(method, path, body) {
     throw new Error(typeof j.detail === 'string' ? j.detail : `Request failed (${r.status})`);
   }
   return j;
+}
+// The sign-in screen that covers everything when the site is set to ask for the password.
+function gate(show) {
+  const g = $('#gate');
+  if (!show) { if (!g.hidden) { g.hidden = true; g.replaceChildren(); } return; }
+  if (!g.hidden) return;               // already showing: leave what is being typed alone
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Password' });
+  const msg = h('div', { class: 'result bad', hidden: true });
+  g.replaceChildren(h('form', { class: 'card narrow', onsubmit: async (e) => {
+    e.preventDefault();
+    try { await api('POST', 'api/auth/login', { password: pw.value }); await refresh(); if (ui.view === 'settings') openSettings(); }
+    catch (err) { msg.textContent = err.message; msg.hidden = false; pw.select(); }
+  } }, h('h2', {}, 'Burrow'), h('p', { class: 'sm' }, 'Enter the password to see the network.'), pw, msg, h('button', { class: 'primary' }, 'Sign in')));
+  g.hidden = false;
+  setTimeout(() => pw.focus());
 }
 async function openSettings() {
   st.mode = 'list'; st.error = null;
@@ -743,7 +760,7 @@ function passwordForm(first) {
   } },
     h('h2', {}, first ? 'Set an admin password' : 'Sign in'),
     h('p', { class: 'sm' }, first
-      ? 'Settings hold the logins for your network gear, so they sit behind a password. The map itself stays open to anyone on your network. At least 8 characters.'
+      ? 'Burrow shows your whole network and holds the logins for your gear, so it sits behind a password. You can open the map up again in Settings. At least 8 characters.'
       : 'Enter the admin password to change settings.'),
     pw, again, msg, h('button', { class: 'primary' }, first ? 'Set password' : 'Sign in'));
   setTimeout(() => pw.focus());
@@ -772,10 +789,21 @@ function sourceList() {
     storage.ok ? null : h('div', { class: 'card alert' }, h('h2', {}, 'These settings will not survive an update'), h('p', {}, storage.why), h('p', { class: 'sm' }, 'Download a backup below before you update the stack.')),
     h('div', { class: 'set-h' }, h('h2', {}, 'Sources'), h('span', { class: 'grow' }),
       h('button', { class: 'primary', onclick: () => { st.mode = 'pick'; renderSettings(); } }, 'Add source'),
-      h('button', { class: 'ghost', onclick: async () => { await api('POST', 'api/auth/logout').catch(() => {}); openSettings(); } }, 'Sign out')),
+      h('button', { class: 'ghost', onclick: async () => { await api('POST', 'api/auth/logout').catch(() => {}); await openSettings(); refresh(); } }, 'Sign out')),
     cards.length ? cards : h('div', { class: 'card empty' }, 'No sources yet, so the map is showing demo data. Add UniFi first: it draws the map. Then add the hosts you want to click into.'),
     cards.length ? finder() : null,
-    notifyCard(), limitsCard(), backupCard());
+    notifyCard(), limitsCard(), accessCard(), backupCard());
+}
+function accessCard() {
+  const on = st.data.private !== false;
+  return h('div', { class: 'card' }, h('h2', {}, 'Who can see Burrow'),
+    h('label', { style: 'display:flex;gap:8px;align-items:flex-start;cursor:pointer' }, h('input', { type: 'checkbox', checked: on ? '' : null, onchange: async (e) => {
+      try { await api('PUT', 'api/settings', { private: e.target.checked }); st.data.private = e.target.checked; }
+      catch (err) { alert(err.message); }
+      renderSettings();
+    } }), h('span', {}, 'Ask for the password before showing anything', h('div', { class: 'sm' }, on
+      ? 'Nobody sees the map, devices or issues without signing in. A browser stays signed in for 30 days.'
+      : 'Anyone who can reach this address sees the map, devices and issues. Only Settings ask for the password.'))));
 }
 function limitsCard() {
   if (!st.lim) st.lim = { ...(st.data.limits || { cpu: 90, mem: 92, disk: 90 }) };

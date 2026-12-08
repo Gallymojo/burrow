@@ -219,3 +219,5 @@ table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
 .p-pfsense { --c: var(--blue); }
 .issue .btns { display: flex; flex-direction: column; gap: 6px; flex: none; } .issue.muted { opacity: .7; }
 #devq { width: 240px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: inherit; font: inherit; }
+#gate { position: fixed; inset: 0; z-index: 100; background: var(--bg); overflow: auto; padding: 14px; } #gate[hidden] { display: none; }
+#gate input { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); color: inherit; font: inherit; }

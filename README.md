@@ -76,7 +76,8 @@ volume, because then everything is lost each time the stack is updated.
 ## Notes
 
 - Burrow only reads. Give it read-only credentials.
-- The map is open to anyone who can reach the port. Settings need the admin password.
+- Once an admin password is set, the whole site asks for it (a browser stays signed in for 30 days).
+  Settings has a switch to leave the map open and keep only Settings behind the password.
 - Settings and saved logins are in `/data/burrow.json` on the volume (readable by anyone with access
   to the Docker host). Secrets are never sent back to the browser.
 - Forgot the admin password: stop the container, delete the `"admin"` entry from `burrow.json`
