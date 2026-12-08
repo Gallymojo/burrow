@@ -28,7 +28,7 @@ A source that fails shows red in the header and in Settings with the reason; the
 **Find services** in Settings goes through every address on the networks your devices sit on (up
 to eight /24s) and lists the Proxmox, Synology, Portainer and ESXi it finds that have no source yet,
 with the address filled in so you only add the login. It looks at about thirty common web ports plus
-every port a known container publishes. It runs when you click it, takes up to a minute, asks each
+every port a known container publishes. It runs when you click it, takes up to a minute and shows how far it is as it goes, asks each
 service what it is without signing in, and only looks at private addresses. An intrusion detection
 system may notice it as a port scan.
 

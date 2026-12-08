@@ -173,3 +173,14 @@ details { margin-top: 12px; } summary { cursor: pointer; color: var(--blue); }
 .actions { display: flex; gap: 8px; margin-top: 16px; }
 .found .nm { font-weight: 600; }
 .found { display: flex; gap: 8px; align-items: center; padding: 10px 0 0; margin-top: 10px; border-top: 1px solid var(--line); }
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 14px 0 12px; }
+.step { opacity: .5; } .step.on, .step.done { opacity: 1; }
+.pbar { height: 6px; border-radius: 3px; background: var(--bar); overflow: hidden; margin: 6px 0 4px; }
+.pbar i { display: block; height: 100%; background: var(--blue); transition: width .3s; }
+.step.done .pbar i { background: var(--green); }
+.netgrid { display: grid; grid-template-columns: repeat(64, 1fr); gap: 2px; margin: 4px 0 10px; }
+.netgrid i, .key i { aspect-ratio: 1; border-radius: 2px; background: var(--bar); }
+.netgrid i.up, .key i.up { background: var(--green); opacity: .5; }
+.netgrid i.hit, .key i.hit { background: var(--blue); }
+.key { display: flex; align-items: center; gap: 5px; } .key i { width: 9px; display: inline-block; margin-left: 8px; } .key i:first-child { margin-left: 0; }
+@media (prefers-reduced-motion: reduce) { .pbar i { transition: none; } }

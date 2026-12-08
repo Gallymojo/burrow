@@ -141,9 +141,16 @@ def _taken(sources):
     return have
 
 
-async def scan(nodes, sources, dismissed=(), client=None, probe=probe):
-    """Returns {"found": suggestions ready to fill in, plus counts for the summary line}."""
+async def scan(nodes, sources, client=None, probe=probe, report=None):
+    """Returns {"found": suggestions ready to fill in, plus counts for the summary line}.
+
+    `report` is filled in as it goes, for a progress display: the phase (1 to 3), [done, total] per
+    phase, the addresses found in use and what has been recognised so far.
+    """
     names, known, networks, extra = _plan(nodes)
+    report = {} if report is None else report
+    steps = [[0, 0], [0, 0], [0, 0]]
+    report.update(phase=1, steps=steps, networks=networks, alive=sorted(known), hits=[])
     sockets = asyncio.Semaphore(SOCKETS)
 
     async def knock(ip, port, timeout):
@@ -153,16 +160,28 @@ async def scan(nodes, sources, dismissed=(), client=None, probe=probe):
     # 1. Which addresses are in use: everything already known, plus whatever answers on the swept networks.
     swept = [str(h) for net in networks for h in ipaddress.ip_network(net).hosts()]
     unknown = [ip for ip in swept if ip not in known]
+    steps[0][1] = len(unknown)
 
     async def alive(ip):
         answers = await asyncio.gather(*(knock(ip, port, 0.8) for port in ALIVE_PORTS))
-        return ip if any(a is not None for a in answers) else None
+        steps[0][0] += 1
+        if any(a is not None for a in answers):
+            report["alive"].append(ip)
+            return ip
+        return None
 
     hosts = sorted(known | {ip for ip in await asyncio.gather(*(alive(ip) for ip in unknown)) if ip})
 
     # 2. Which web ports are open on them.
     pairs = [(ip, port) for ip in hosts for port in sorted(set(WEB_PORTS) | extra.get(ip, set()))]
-    answers = await asyncio.gather(*(knock(ip, port, 1.0) for ip, port in pairs))
+    report["phase"], steps[1][1] = 2, len(pairs)
+
+    async def listens(ip, port):
+        answer = await knock(ip, port, 1.0)
+        steps[1][0] += 1
+        return answer
+
+    answers = await asyncio.gather(*(listens(ip, port) for ip, port in pairs))
     listening = [pair for pair, answer in zip(pairs, answers) if answer]
 
     # 3. What each of them is.
@@ -170,9 +189,15 @@ async def scan(nodes, sources, dismissed=(), client=None, probe=probe):
     client = client or httpx.AsyncClient(verify=False, timeout=httpx.Timeout(5, connect=2), follow_redirects=False)
     requests = asyncio.Semaphore(REQUESTS)
 
+    report["phase"], steps[2][1] = 3, len(listening)
+
     async def ask(ip, port):
         async with requests:
-            return await identify(_Patient(client), ip, port)
+            hit = await identify(_Patient(client), ip, port)
+        steps[2][0] += 1
+        if hit and not any(h["ip"] == ip and h["type"] == hit[0] for h in report["hits"]):
+            report["hits"].append({"ip": ip, "type": hit[0]})
+        return hit
 
     try:
         kinds = await asyncio.gather(*(ask(ip, port) for ip, port in listening))
@@ -211,7 +236,6 @@ async def scan(nodes, sources, dismissed=(), client=None, probe=probe):
         found.append(item)
     found.sort(key=lambda f: (f["type"], [int(x) for x in f["ip"].split(".")]))
     return {
-        "found": [f for f in found if f["key"] not in dismissed],
-        "dismissed": sum(1 for f in found if f["key"] in dismissed),
+        "found": found,
         "addresses": len(set(swept) | known), "answered": len(hosts), "networks": networks,
     }

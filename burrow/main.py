@@ -349,13 +349,47 @@ async def edit_source(source_id: str, request: Request, body: dict = Body(...)):
     return public(src)
 
 
+scan_job = {"task": None, "report": {}, "result": None, "error": None}
+
+
+def scan_status():
+    """Where the search for services is, and the last result with dismissed suggestions left out."""
+    task, report, result = scan_job["task"], scan_job["report"], scan_job["result"]
+    out = {"running": bool(task and not task.done()), "phase": report.get("phase", 0), "steps": report.get("steps", []),
+           "networks": report.get("networks", []), "alive": report.get("alive", []), "hits": report.get("hits", []),
+           "error": scan_job["error"], "result": None}
+    if result:
+        dismissed = set(store.data.get("dismissed") or [])
+        out["result"] = {**result, "found": [f for f in result["found"] if f["key"] not in dismissed],
+                         "dismissed": sum(1 for f in result["found"] if f["key"] in dismissed)}
+    return out
+
+
+@app.get("/api/discover")
+async def discover_status(request: Request):
+    require_admin(request)
+    return scan_status()
+
+
 @app.post("/api/discover")
 async def discover_services(request: Request):
-    """Looks for Proxmox, Synology, Portainer and ESXi on the networks the map's devices sit on."""
+    """Starts looking for Proxmox, Synology, Portainer and ESXi on the networks the map's devices sit on."""
     require_admin(request)
     if state["demo"] or not state["nodes"]:
-        raise HTTPException(400, "Add your UniFi controller first: Burrow looks for services on the devices it has on the map.")
-    return await discover.scan(state["nodes"], store.data["sources"], store.data.get("dismissed") or [])
+        raise HTTPException(400, "Add your UniFi controller first: Burrow looks for services on the networks it has on the map.")
+    if not (scan_job["task"] and not scan_job["task"].done()):
+        report = {}
+        scan_job.update(report=report, result=None, error=None)
+
+        async def run():
+            try:
+                scan_job["result"] = await discover.scan(state["nodes"], store.data["sources"], report=report)
+            except Exception as e:  # shown in Settings instead of a search that never ends
+                log.exception("search for services failed")
+                scan_job["error"] = explain(e)
+
+        scan_job["task"] = asyncio.create_task(run())
+    return scan_status()
 
 
 @app.post("/api/discover/dismiss")

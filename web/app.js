@@ -448,6 +448,7 @@ async function openSettings() {
     if (st.auth.authed) st.data = await api('GET', 'api/sources');
   } catch (e) { st.error = e.message; }
   renderSettings();
+  if (st.auth && st.auth.authed) pollScan();   // a search that is running, or the last one's result
 }
 function renderSettings() {
   const root = $('#setview .wrap');
@@ -499,22 +500,57 @@ function sourceList() {
     cards.length ? cards : h('div', { class: 'card empty' }, 'No sources yet, so the map is showing demo data. Add UniFi first: it draws the map. Then add the hosts you want to click into.'),
     cards.length ? finder() : null);
 }
-// Suggestions for sources: services found on devices that are already on the map.
+// Suggestions for sources: the server goes through the networks in the background and this draws how far it is.
+let scanTimer = null;
+async function pollScan() {
+  clearTimeout(scanTimer);
+  try { st.scan = await api('GET', 'api/discover'); } catch (e) { st.scan = { error: e.message }; }
+  if (st.mode === 'list' && ui.view === 'settings') renderSettings();   // never redraws an open form
+  if (st.scan.running) scanTimer = setTimeout(pollScan, 400);
+}
 async function findServices() {
-  st.scan = { busy: true };
-  renderSettings();
   try { st.scan = await api('POST', 'api/discover'); } catch (e) { st.scan = { error: e.message }; }
   renderSettings();
+  if (st.scan.running) scanTimer = setTimeout(pollScan, 400);
+}
+function scanPicture(sc) {
+  const steps = sc.steps || [], alive = new Set(sc.alive || []), hits = new Map((sc.hits || []).map((x) => [x.ip, x.type]));
+  const types = st.data.types, over = !sc.running;
+  const text = [
+    (d, t) => `${alive.size} in use · ${d} of ${t} tried`,
+    (d, t) => `${d} of ${t} checked`,
+    (d, t) => `${hits.size} recognised · ${d} of ${t} asked`,
+  ];
+  const step = (label, i) => {
+    const [d, t] = steps[i] || [0, 0], done = over || sc.phase > i + 1, on = !over && sc.phase === i + 1;
+    return h('div', { class: 'step' + (done ? ' done' : on ? ' on' : '') },
+      h('b', {}, `${i + 1}. ${label}`),
+      h('div', { class: 'pbar' }, h('i', { style: `width:${done ? 100 : t ? (100 * d) / t : 0}%` })),
+      h('div', { class: 'sm' }, done || on ? text[i](d, t) : 'Waiting'));
+  };
+  const nets = (sc.networks || []).map((net) => {
+    const base = net.split('.').slice(0, 3).join('.');
+    const cells = [];
+    let used = 0;
+    for (let n = 1; n < 255; n++) {
+      const ip = `${base}.${n}`, kind = hits.get(ip), up = alive.has(ip);
+      if (up) used++;
+      cells.push(h('i', { class: kind ? 'hit' : up ? 'up' : '', title: ip + (kind ? ' · ' + ((types[kind] || {}).label || kind) : up ? ' · in use' : '') }));
+    }
+    return h('div', {}, h('div', { class: 'sm' }, `${net} · ${used} in use`), h('div', { class: 'netgrid' }, cells));
+  });
+  return h('div', { class: 'scan', role: 'status', 'aria-label': sc.running ? 'Looking for services' : 'Search finished' },
+    h('div', { class: 'steps' }, ['Addresses in use', 'Open ports', 'What they are'].map(step)),
+    nets,
+    h('div', { class: 'sm key' }, h('i', {}), 'no answer', h('i', { class: 'up' }), 'in use', h('i', { class: 'hit' }), 'a service Burrow can show'));
 }
 function finder() {
-  const sc = st.scan || {}, types = st.data.types;
+  const sc = st.scan || {}, types = st.data.types, res = sc.result;
   const taken = new Set(st.data.sources.map((s) => `${s.type}|${s.url || s.host + (s.port && String(s.port) !== '443' ? ':' + s.port : '')}`));
-  const found = (sc.found || []).filter((f) => !taken.has(f.key));
+  const found = ((res && res.found) || []).filter((f) => !taken.has(f.key));
   const dismiss = async (body) => {
     try { await api('POST', 'api/discover/dismiss', body); } catch (e) { return alert(e.message); }
-    if (body.restore) return findServices();
-    sc.found = sc.found.filter((f) => f.key !== body.key); sc.dismissed = (sc.dismissed || 0) + 1;
-    renderSettings();
+    pollScan();
   };
   const rows = found.map((f) => h('div', { class: 'found' },
     h('div', { class: 'grow' },
@@ -522,17 +558,17 @@ function finder() {
       h('div', { class: 'sm' }, (f.url || f.host + (f.port ? ':' + f.port : '')) + (f.on_map ? '' : ' · not a device on the map'))),
     h('button', { class: 'primary', onclick: () => editSource({ type: f.type, name: f.name === f.ip ? '' : f.name, url: f.url, host: f.host, port: f.port }) }, 'Add login'),
     h('button', { class: 'ghost', title: 'Do not suggest this again', onclick: () => dismiss({ key: f.key }) }, 'Dismiss')));
-  const summary = sc.busy ? 'Looking… this can take up to a minute.'
-    : sc.error ? sc.error
-    : sc.found ? `${found.length ? found.length + ' found' : 'Nothing new found'}. Tried ${sc.addresses} addresses on ${sc.networks.join(', ')}; ${sc.answered} are in use.`
+  const summary = sc.error ? sc.error
+    : res ? `${found.length ? found.length + ' without a source yet' : 'Nothing new found'}. Tried ${res.addresses} addresses; ${res.answered} are in use.`
     : null;
   return h('div', { class: 'card' },
     h('div', { class: 'set-h', style: 'margin:0' },
       h('div', { class: 'grow' }, h('h2', {}, 'Find services'),
         h('p', { class: 'sm', style: 'margin:0' }, 'Goes through every address on your networks for Proxmox, Synology, Portainer and ESXi that have no source yet. It only asks each one what it is; you add the login.')),
-      h('button', { class: 'ghost', disabled: sc.busy ? '' : null, onclick: findServices }, sc.found ? 'Look again' : 'Find services')),
+      h('button', { class: 'ghost', disabled: sc.running ? '' : null, onclick: findServices }, sc.running ? 'Looking…' : res ? 'Look again' : 'Find services')),
+    sc.running || res ? scanPicture(sc) : null,
     summary ? h('div', { class: 'sm' + (sc.error ? ' err' : ''), style: 'margin-top:10px' }, summary,
-      sc.dismissed ? [' ', h('button', { class: 'lnk', onclick: () => dismiss({ restore: true }) }, `Show ${sc.dismissed} dismissed`)] : null) : null,
+      res && res.dismissed ? [' ', h('button', { class: 'lnk', onclick: () => dismiss({ restore: true }) }, `Show ${res.dismissed} dismissed`)] : null) : null,
     rows);
 }
 function typePicker() {
