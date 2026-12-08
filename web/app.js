@@ -403,7 +403,7 @@ function devConnection(n) {
 }
 const devType = (n) => (n.hosted_on ? TYPE[n.hosted_on.type] || 'Guest' : n.platforms.length ? n.platforms.map((p) => PLATFORM[p.platform] || p.platform).join(', ') + ' host' : KIND[n.kind] || n.kind);
 const DEVCOLS = [
-  { id: 'ip', label: 'IP address', key: (n) => ipKey(n.ip), cell: (n) => n.ip || '' },
+  { id: 'ip', label: 'IP address', num: true, key: (n) => ipKey(n.ip), cell: (n) => n.ip || '' },
   { id: 'name', label: 'Name', key: (n) => (n.name || '').toLowerCase(), cell: (n) => [dot(n.online ? 'ok' : 'bad'), ' ', n.name] },
   { id: 'type', label: 'Type', key: (n) => devType(n).toLowerCase(), cell: devType },
   { id: 'network', label: 'Network', key: (n) => ((n.meta || {}).network || '').toLowerCase() || null, cell: (n) => (n.meta || {}).network || '' },
@@ -411,11 +411,25 @@ const DEVCOLS = [
   { id: 'signal', label: 'Signal', key: (n) => (n.link || {}).signal ?? null, cell: (n) => ((n.link || {}).signal != null ? n.link.signal + ' dBm' : '') },
   { id: 'host', label: 'Runs on', key: (n) => (n.hosted_on ? n.hosted_on.host.toLowerCase() : null), cell: (n) => (n.hosted_on ? n.hosted_on.host : '') },
   { id: 'model', label: 'Maker / model', key: (n) => (n.model || '').toLowerCase() || null, cell: (n) => n.model || '' },
-  { id: 'mac', label: 'MAC address', key: (n) => n.mac || null, cell: (n) => n.mac || '' },
+  { id: 'mac', label: 'MAC address', num: true, key: (n) => n.mac || null, cell: (n) => n.mac || '' },
   { id: 'uptime', label: 'Uptime', key: (n) => (n.meta || {}).uptime ?? null, cell: (n) => fmtUptime((n.meta || {}).uptime) },
 ];
 const devSort = (() => { const [id, dir] = (store('devsort') || 'ip:asc').split(':'); return { id: DEVCOLS.some((c) => c.id === id) ? id : 'ip', desc: dir === 'desc' }; })();
+// Column order: drag a heading onto another to move it there. Remembered in the browser.
+let devOrder = (() => { try { return JSON.parse(store('devcols') || '[]'); } catch (e) { return []; } })();
+const devColumns = () => [...devOrder.map((id) => DEVCOLS.find((c) => c.id === id)).filter(Boolean), ...DEVCOLS.filter((c) => !devOrder.includes(c.id))];
+let devDrag = null;   // id of the heading being dragged
+function moveDevColumn(id, onto, after) {
+  if (!id || id === onto) return;
+  const ids = devColumns().map((c) => c.id).filter((x) => x !== id);
+  ids.splice(ids.indexOf(onto) + (after ? 1 : 0), 0, id);
+  devOrder = ids.join() === DEVCOLS.map((c) => c.id).join() ? [] : ids;
+  store('devcols', JSON.stringify(devOrder));
+}
 function renderDevices() {
+  if (devDrag) return;   // a refresh must not replace the headings mid-drag
+  const cols = devColumns();
+  $('#devreset').hidden = !devOrder.length;
   const q = ui.q.trim().toLowerCase(), state = $('#devstate').value, link = $('#devlink').value;
   const all = S.nodes.filter((n) => n.kind !== 'group');
   const col = DEVCOLS.find((c) => c.id === devSort.id);
@@ -429,14 +443,22 @@ function renderDevices() {
     });
   $('#devcount').textContent = `${rows.length} of ${all.length}`;
   if (!rows.length) return $('#devtable').replaceChildren(h('div', { class: 'empty' }, all.length ? 'Nothing matches these filters.' : 'No devices yet.'));
-  const head = DEVCOLS.map((c) => h('th', { 'aria-sort': c.id === devSort.id ? (devSort.desc ? 'descending' : 'ascending') : null },
+  const side = (e, th) => e.clientX > th.getBoundingClientRect().left + th.offsetWidth / 2;   // dropped on the right half: goes after
+  const mark = (th, cls) => { th.classList.remove('drop-before', 'drop-after'); if (cls) th.classList.add(cls); };
+  const head = cols.map((c) => h('th', { 'aria-sort': c.id === devSort.id ? (devSort.desc ? 'descending' : 'ascending') : null,
+    draggable: 'true', title: 'Drag to move this column',
+    ondragstart: (e) => { devDrag = c.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.id); e.currentTarget.classList.add('dragging'); },
+    ondragend: () => { devDrag = null; renderDevices(); },
+    ondragover: (e) => { if (!devDrag || devDrag === c.id) return; e.preventDefault(); mark(e.currentTarget, side(e, e.currentTarget) ? 'drop-after' : 'drop-before'); },
+    ondragleave: (e) => mark(e.currentTarget),
+    ondrop: (e) => { e.preventDefault(); const id = devDrag; devDrag = null; moveDevColumn(id, c.id, side(e, e.currentTarget)); renderDevices(); } },
     h('button', { class: 'sort', onclick: () => {
       devSort.desc = c.id === devSort.id ? !devSort.desc : false; devSort.id = c.id;
       store('devsort', `${devSort.id}:${devSort.desc ? 'desc' : 'asc'}`); renderDevices();
     } }, c.label, h('span', { class: 'arrow' }, c.id === devSort.id ? (devSort.desc ? ' ▼' : ' ▲') : ''))));
   $('#devtable').replaceChildren(h('table', { class: 'dev' }, h('thead', {}, h('tr', {}, head)),
     h('tbody', {}, rows.map((n) => h('tr', { class: n.online ? '' : 'offline', title: 'Show on the map', onclick: () => select(n.id, true) },
-      DEVCOLS.map((c) => h('td', {}, ...[].concat(c.cell(n)))))))));
+      cols.map((c) => h('td', { class: c.num ? 'num' : null }, ...[].concat(c.cell(n)))))))));
 }
 
 // ---------- header ----------
@@ -734,6 +756,7 @@ $('#wltype').addEventListener('change', renderWorkloads);
 $('#wlstatus').addEventListener('change', renderWorkloads);
 $('#devstate').addEventListener('change', renderDevices);
 $('#devlink').addEventListener('change', renderDevices);
+$('#devreset').addEventListener('click', () => { devOrder = []; store('devcols', '[]'); renderDevices(); });
 $('#wlcolbtn').addEventListener('click', () => toggleWlMenu($('#wlcols').hidden));
 window.addEventListener('pointerdown', (e) => { if (!$('#wlcols').hidden && !e.target.closest('#wlcolwrap')) toggleWlMenu(false); });
 window.addEventListener('pointerdown', (e) => { if (!$('#attn').hidden && !e.target.closest('#attn, #attnbtn')) toggleAttention(false); });

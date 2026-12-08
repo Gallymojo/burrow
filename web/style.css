@@ -194,7 +194,11 @@ details { margin-top: 12px; } summary { cursor: pointer; color: var(--blue); }
 @media (prefers-reduced-motion: reduce) { .pbar i { transition: none; } }
 table.dev tbody tr { cursor: pointer; }
 table.dev tr.offline td { color: var(--muted); }
-table.dev td:first-child, table.dev td:nth-child(9) { font-variant-numeric: tabular-nums; }
+table.dev td.num { font-variant-numeric: tabular-nums; }
+table.dev th { cursor: grab; }
+table.dev th.dragging { opacity: .4; }
+table.dev th.drop-before { box-shadow: inset 3px 0 0 var(--blue); }
+table.dev th.drop-after { box-shadow: inset -3px 0 0 var(--blue); }
 th .sort { font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
 th .sort:hover, th[aria-sort] .sort { color: var(--text); }
 th .arrow { display: inline-block; width: 1.2em; }
