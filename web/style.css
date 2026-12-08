@@ -139,17 +139,17 @@ table.wl th { position: relative; white-space: nowrap; overflow: hidden; text-ov
 .grip::after { content: ''; position: absolute; top: 5px; bottom: 5px; right: 3px; border-right: 1px solid var(--line); }
 .grip:hover::after, body.colresize .grip::after { border-color: var(--blue); }
 body.colresize { cursor: col-resize; user-select: none; }
-#wlcolwrap { position: relative; }
-#wlcols { position: absolute; z-index: 7; right: 0; top: calc(100% + 6px); min-width: 190px; display: flex; flex-direction: column; gap: 6px;
+#wlcolwrap, .colwrap { position: relative; }
+#wlcols, .colmenu { position: absolute; z-index: 7; right: 0; top: calc(100% + 6px); min-width: 190px; display: flex; flex-direction: column; gap: 6px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); }
-#wlcols[hidden] { display: none; }
-#wlcols label { display: flex; gap: 6px; align-items: center; cursor: pointer; white-space: nowrap; }
+#wlcols[hidden], .colmenu[hidden] { display: none; }
+#wlcols label, .colmenu label { display: flex; gap: 6px; align-items: center; cursor: pointer; white-space: nowrap; }
 #wlcols .lnk { text-align: left; margin-top: 4px; }
 .empty { padding: 40px; text-align: center; color: var(--muted); }
 
 /* ---------- settings ---------- */
-#setview { overflow: auto; padding: 24px 14px; }
-#setview .wrap { max-width: 720px; margin: 0 auto; }
+#setview, #issview { overflow: auto; padding: 24px 14px; }
+#setview .wrap, #issview .wrap { max-width: 720px; margin: 0 auto; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 10px; }
 .card h2, .set-h h2 { margin: 0 0 4px; font-size: 17px; }
 .card.narrow { max-width: 380px; margin: 40px auto; display: flex; flex-direction: column; gap: 10px; }
@@ -202,3 +202,16 @@ table.dev th.drop-after { box-shadow: inset -3px 0 0 var(--blue); }
 th .sort { font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
 th .sort:hover, th[aria-sort] .sort { color: var(--text); }
 th .arrow { display: inline-block; width: 1.2em; }
+/* ---------- issues ---------- */
+.badge { display: inline-block; min-width: 17px; margin-left: 6px; padding: 0 5px; border-radius: 9px; font-size: 11px; font-weight: 700; line-height: 17px; text-align: center; color: #fff; background: var(--amber); }
+.badge.bad { background: var(--red); } .badge[hidden] { display: none; }
+#summary .warn.bad b { color: var(--red); } #attnbtn.bad:hover { border-color: var(--red); }
+.issue { display: flex; gap: 12px; align-items: flex-start; border-left: 4px solid var(--amber); }
+.issue.bad { border-left-color: var(--red); } .issue.info { border-left-color: var(--line); }
+.issue .dot { margin-top: 6px; } .issue .nm { font-weight: 600; } .issue .sm { white-space: normal; } .issue .todo { margin-top: 4px; color: var(--text); }
+.event { display: flex; gap: 10px; align-items: baseline; padding: 4px 0; } .event .when { color: var(--muted); width: 120px; flex: none; font-variant-numeric: tabular-nums; }
+.node.issue-bad .ico { box-shadow: 0 0 0 3px var(--red); } .node.issue-warn .ico { box-shadow: 0 0 0 3px var(--amber); }
+.card.alert { border-color: var(--red); border-left: 4px solid var(--red); }
+.chip.new { background: var(--blue); color: #fff; } .aka { margin-left: 8px; }
+a.btn { display: inline-block; color: inherit; } a.btn:hover { text-decoration: none; }
+table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }

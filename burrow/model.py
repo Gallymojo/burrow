@@ -148,7 +148,8 @@ def build(nodes, hosts, links=None, pins=None):
     for mac, sharing in owners.items():
         if len(sharing) > 1:
             for key, copies in sharing.items():
-                others = [f"{c[0][0]['name']} on {c[0][1]['name']}" for k, c in sharing.items() if k != key]
+                others = [{"name": c[0][0]["name"], "host": c[0][1]["name"], "detail": c[0][0].get("detail")}
+                          for k, c in sharing.items() if k != key]
                 for w, _ in copies:
                     w["dup_mac"] = {"mac": mac, "others": others}
 

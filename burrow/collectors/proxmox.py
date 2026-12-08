@@ -67,6 +67,7 @@ class Proxmox:
                     "online": n.get("status") == "online",
                     "cpu": round(n.get("cpu", 0) * 100, 1), "cpus": n.get("maxcpu"),
                     "mem_used": n.get("mem"), "mem_max": n.get("maxmem"), "uptime": n.get("uptime"),
+                    "disk_used": n.get("disk"), "disk_max": n.get("maxdisk"),
                 },
                 "workloads": [],
             }

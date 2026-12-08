@@ -34,6 +34,27 @@ class Store:
                 self.data["sources"].append({"id": secrets.token_hex(4), **src})
         self.data["imported"] = True
 
+    def persistence(self):
+        """Will the settings survive the container being replaced? (ok, why not)"""
+        folder = os.path.abspath(os.path.dirname(self.path))
+        if not os.path.exists("/.dockerenv"):
+            return True, ""
+        try:
+            with open("/proc/self/mountinfo") as f:
+                mounts = [line.split() for line in f]
+        except OSError:
+            return True, ""
+        root = next((m[3] for m in mounts if len(m) > 4 and m[4] == folder), None)
+        if root is None:
+            return False, (f"{folder} is inside the container, not on a volume, so sources and logins are lost every time "
+                           "the stack is updated. Add \"burrow-data:/data\" under volumes in the stack.")
+        name = root.rstrip("/").split("/")[-2] if root.rstrip("/").endswith("/_data") else ""
+        if len(name) == 64 and all(c in "0123456789abcdef" for c in name):
+            return False, (f"{folder} is on an unnamed volume that Docker replaces when the stack is updated, so sources and "
+                           "logins are lost each time. Add \"burrow-data:/data\" under volumes in the stack, and declare "
+                           "\"burrow-data:\" under the top-level volumes.")
+        return True, ""
+
     # ----- sources -----
     def get(self, source_id):
         return next((s for s in self.data["sources"] if s["id"] == source_id), None)

@@ -64,6 +64,18 @@ function bar(pct, label) {
 const memPct = (o) => (o.mem_pct != null ? o.mem_pct : o.mem_max ? (100 * (o.mem_used || 0)) / o.mem_max : null);
 const memLabel = (o) => (o.mem_max ? `${fmtBytes(o.mem_used || 0)} / ${fmtBytes(o.mem_max)}` : undefined);
 const workloads = (n) => n.platforms.flatMap((p) => p.workloads);
+function fmtAgo(t) {
+  if (!t) return '';
+  const s = Math.max(0, Date.now() / 1000 - t);
+  return s < 90 ? 'a minute' : s < 5400 ? Math.round(s / 60) + ' minutes' : s < 129600 ? Math.round(s / 3600) + ' hours' : Math.round(s / 86400) + ' days';
+}
+const fmtWhen = (t) => (t ? new Date(t * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+const pct = (used, max) => (max ? (100 * (used || 0)) / max : null);
+// A guest is named by its hypervisor, the same machine on the map by the network controller. Say both.
+function alias(w) {
+  const n = w.node_id && byId.get(w.node_id);
+  return n && !w.dup_mac && n.name.toLowerCase() !== w.name.toLowerCase() ? `on the map as ${n.name}${n.ip ? ', ' + n.ip : ''}` : null;
+}
 const isInfra = (n) => ['gateway', 'modem', 'switch', 'ap', 'device', 'group'].includes(n.kind);
 function nodeIcon(n) {
   if (n.kind !== 'client') return n.kind;
@@ -177,7 +189,7 @@ function nodeEl(n, q) {
     return h('span', { class: `pf p-${p.platform}` + (bad ? ' warn' : ''), title: `${PLATFORM[p.platform] || p.platform}: ${run} of ${p.workloads.length} running` },
       h('i'), `${run}/${p.workloads.length}`);
   });
-  const cls = ['node', n.id === ui.selected && 'sel', !n.online && 'off', q && !matches(n, q) && 'dim'].filter(Boolean).join(' ');
+  const cls = ['node', n.id === ui.selected && 'sel', !n.online && 'off', q && !matches(n, q) && 'dim', issueBy.has(n.id) && 'issue-' + issueBy.get(n.id)].filter(Boolean).join(' ');
   const state = !n.online ? 'bad' : wl.some((w) => statusClass(w.status) === 'warn') ? 'warn' : 'ok';
   return h('div', { class: cls, style: `left:${n.x}px;top:${n.y}px`, 'data-id': n.id, title: n.name },
     h('div', { class: 'ico' }, icon(nodeIcon(n)), n.kind === 'group' ? null : dot(state)),
@@ -232,7 +244,7 @@ function centerOn(n) {
 // ---------- side panel ----------
 function workloadRow(w) {
   const sub = [w.detail, w.ports && w.ports.length ? w.ports.join(', ') : null, w.note || fmtUptime(w.uptime),
-    w.dup_mac ? `same MAC as ${w.dup_mac.others.join(', ')}` : null].filter(Boolean).join(' · ');
+    alias(w), w.dup_mac ? `same MAC as ${w.dup_mac.others.map((o) => o.name).join(', ')}` : null].filter(Boolean).join(' · ');
   return h('div', { class: 'row' },
     h('span', { title: w.status }, dot(statusClass(w.status))),
     h('div', {},
@@ -262,7 +274,8 @@ function platformBlock(p) {
       p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener' }, 'Open ↗') : null),
     st.cpu != null || memPct(st) != null ? h('div', { class: 'hoststats' },
       h('div', {}, h('span', {}, `CPU${st.cpus ? ` · ${st.cpus} cores` : ''}`), bar(st.cpu)),
-      h('div', {}, h('span', {}, 'Memory'), bar(memPct(st), memLabel(st)))) : null,
+      h('div', {}, h('span', {}, 'Memory'), bar(memPct(st), memLabel(st))),
+      st.disk_max ? h('div', {}, h('span', {}, 'Disk'), bar(pct(st.disk_used, st.disk_max), `${fmtBytes(st.disk_used || 0)} / ${fmtBytes(st.disk_max)}`)) : null) : null,
     st.error ? h('div', { class: 'note' }, 'No containers listed: ' + st.error) : null,
     p.workloads.length ? h('div', { class: 'rows' }, rows) : h('div', { class: 'sm' }, 'Nothing running here.'));
 }
@@ -285,7 +298,8 @@ function renderPanel() {
       fact('IP address', n.ip), fact('MAC', n.mac), fact('Uplink', uplink),
       fact('Link', l.type === 'wireless' ? [l.signal != null ? l.signal + ' dBm' : null, l.band].filter(Boolean).join(' · ') : l.speed ? (l.speed >= 1000 ? l.speed / 1000 + ' GbE' : l.speed + ' Mb') : null),
       fact('Uptime', fmtUptime(n.meta && n.meta.uptime)), fact('Connected', isInfra(n) && kidsCount ? kidsCount + ' devices' : null),
-      fact('Network', n.meta && n.meta.network), fact('Placed', n.meta && n.meta.matched_by), fact('Firmware', n.meta && n.meta.version)),
+      fact('Network', n.meta && n.meta.network), fact('Placed', n.meta && n.meta.matched_by), fact('Firmware', n.meta && n.meta.version),
+      fact(n.online ? 'Online for' : 'Offline for', fmtAgo(n.since)), fact('First seen', fmtWhen(n.first_seen))),
     n.url ? h('div', { style: 'margin-top:10px' }, h('a', { href: n.url, target: '_blank', rel: 'noopener' }, 'Open web UI ↗')) : null,
     n.hosted_on ? h('div', { class: 'note' }, `Runs as ${TYPE[n.hosted_on.type] || 'guest'} “${n.hosted_on.workload}” on `,
       h('button', { class: 'lnk', onclick: () => select(n.hosted_on.node_id, true) }, n.hosted_on.host), ` (${PLATFORM[n.hosted_on.platform] || n.hosted_on.platform}).`) : null,
@@ -306,7 +320,7 @@ function select(id, center) {
 // `host` is what the column shows on a host's own row; the host's label spans the columns before the first of those.
 const up = (o) => h('span', { class: 'sm', style: 'margin:0' }, fmtUptime(o.uptime));
 const WLCOLS = [
-  { id: 'name', label: 'Name', w: 240, cell: (w) => [dot(statusClass(w.status)), ' ', w.name], tip: (w) => w.name },
+  { id: 'name', label: 'Name', w: 240, cell: (w) => [dot(statusClass(w.status)), ' ', w.name, alias(w) ? h('span', { class: 'sm aka' }, alias(w)) : null], tip: (w) => [w.name, alias(w)].filter(Boolean).join(' · ') },
   { id: 'type', label: 'Type', w: 70, cell: (w) => h('span', { class: 'chip', style: 'margin:0' }, TYPE[w.type] || w.type) },
   { id: 'status', label: 'Status', w: 100, cell: (w) => w.status },
   { id: 'cpu', label: 'CPU', w: 130, cell: (w) => (w.status === 'running' ? bar(w.cpu) : ''), host: (st) => (st.cpu != null ? bar(st.cpu) : '') },
@@ -403,33 +417,39 @@ function devConnection(n) {
 }
 const devType = (n) => (n.hosted_on ? TYPE[n.hosted_on.type] || 'Guest' : n.platforms.length ? n.platforms.map((p) => PLATFORM[p.platform] || p.platform).join(', ') + ' host' : KIND[n.kind] || n.kind);
 const DEVCOLS = [
-  { id: 'ip', label: 'IP address', num: true, key: (n) => ipKey(n.ip), cell: (n) => n.ip || '' },
-  { id: 'name', label: 'Name', key: (n) => (n.name || '').toLowerCase(), cell: (n) => [dot(n.online ? 'ok' : 'bad'), ' ', n.name] },
-  { id: 'type', label: 'Type', key: (n) => devType(n).toLowerCase(), cell: devType },
-  { id: 'network', label: 'Network', key: (n) => ((n.meta || {}).network || '').toLowerCase() || null, cell: (n) => (n.meta || {}).network || '' },
-  { id: 'link', label: 'Connected to', key: (n) => devConnection(n).toLowerCase() || null, cell: devConnection },
-  { id: 'signal', label: 'Signal', key: (n) => (n.link || {}).signal ?? null, cell: (n) => ((n.link || {}).signal != null ? n.link.signal + ' dBm' : '') },
-  { id: 'host', label: 'Runs on', key: (n) => (n.hosted_on ? n.hosted_on.host.toLowerCase() : null), cell: (n) => (n.hosted_on ? n.hosted_on.host : '') },
-  { id: 'model', label: 'Maker / model', key: (n) => (n.model || '').toLowerCase() || null, cell: (n) => n.model || '' },
-  { id: 'mac', label: 'MAC address', num: true, key: (n) => n.mac || null, cell: (n) => n.mac || '' },
-  { id: 'uptime', label: 'Uptime', key: (n) => (n.meta || {}).uptime ?? null, cell: (n) => fmtUptime((n.meta || {}).uptime) },
+  { id: 'ip', label: 'IP address', w: 130, num: true, key: (n) => ipKey(n.ip), cell: (n) => n.ip || '' },
+  { id: 'name', label: 'Name', w: 230, key: (n) => (n.name || '').toLowerCase(), text: (n) => n.name,
+    cell: (n) => [dot(n.online ? 'ok' : 'bad'), ' ', n.name, n.new ? h('span', { class: 'chip new' }, 'new') : null] },
+  { id: 'type', label: 'Type', w: 120, key: (n) => devType(n).toLowerCase(), cell: devType },
+  { id: 'network', label: 'Network', w: 100, key: (n) => ((n.meta || {}).network || '').toLowerCase() || null, cell: (n) => (n.meta || {}).network || '' },
+  { id: 'link', label: 'Connected to', w: 220, key: (n) => devConnection(n).toLowerCase() || null, cell: devConnection },
+  { id: 'signal', label: 'Signal', w: 90, key: (n) => (n.link || {}).signal ?? null, cell: (n) => ((n.link || {}).signal != null ? n.link.signal + ' dBm' : '') },
+  { id: 'host', label: 'Runs on', w: 110, key: (n) => (n.hosted_on ? n.hosted_on.host.toLowerCase() : null), cell: (n) => (n.hosted_on ? n.hosted_on.host : '') },
+  { id: 'model', label: 'Maker / model', w: 230, key: (n) => (n.model || '').toLowerCase() || null, cell: (n) => n.model || '' },
+  { id: 'mac', label: 'MAC address', w: 150, num: true, key: (n) => n.mac || null, cell: (n) => n.mac || '' },
+  { id: 'uptime', label: 'Uptime', w: 90, key: (n) => (n.meta || {}).uptime ?? null, cell: (n) => fmtUptime((n.meta || {}).uptime) },
+  { id: 'since', label: 'On / off for', w: 150, key: (n) => (n.since ? -n.since : null), cell: (n) => (n.since ? `${n.online ? 'online' : 'offline'} ${fmtAgo(n.since)}` : '') },
+  { id: 'first', label: 'First seen', w: 140, key: (n) => n.first_seen ?? null, cell: (n) => fmtWhen(n.first_seen) },
 ];
 const devSort = (() => { const [id, dir] = (store('devsort') || 'ip:asc').split(':'); return { id: DEVCOLS.some((c) => c.id === id) ? id : 'ip', desc: dir === 'desc' }; })();
-// Column order: drag a heading onto another to move it there. Remembered in the browser.
+// Columns: drag a heading onto another to move it, drag its right edge to resize, hide it from the Columns menu.
 let devOrder = (() => { try { return JSON.parse(store('devcols') || '[]'); } catch (e) { return []; } })();
-const devColumns = () => [...devOrder.map((id) => DEVCOLS.find((c) => c.id === id)).filter(Boolean), ...DEVCOLS.filter((c) => !devOrder.includes(c.id))];
-let devDrag = null;   // id of the heading being dragged
+const devPrefs = (() => { try { const p = JSON.parse(store('devprefs') || '{}'); return { hidden: p.hidden || [], w: p.w || {} }; } catch (e) { return { hidden: [], w: {} }; } })();
+const saveDevPrefs = () => store('devprefs', JSON.stringify(devPrefs));
+const devWidth = (c) => Math.max(WL_MIN, devPrefs.w[c.id] || c.w);
+const devColumns = () => [...devOrder.map((id) => DEVCOLS.find((c) => c.id === id)).filter(Boolean), ...DEVCOLS.filter((c) => !devOrder.includes(c.id))]
+  .filter((c) => c.id === 'ip' || c.id === 'name' || !devPrefs.hidden.includes(c.id));
+const cellText = (c, n) => (c.text ? c.text(n) : String(c.cell(n) ?? ''));
+let devDrag = null;     // id of the heading being moved
+let devResize = null;   // a column being resized
 function moveDevColumn(id, onto, after) {
   if (!id || id === onto) return;
-  const ids = devColumns().map((c) => c.id).filter((x) => x !== id);
+  const ids = [...devOrder.filter((x) => DEVCOLS.some((c) => c.id === x)), ...DEVCOLS.map((c) => c.id).filter((x) => !devOrder.includes(x))].filter((x) => x !== id);
   ids.splice(ids.indexOf(onto) + (after ? 1 : 0), 0, id);
   devOrder = ids.join() === DEVCOLS.map((c) => c.id).join() ? [] : ids;
   store('devcols', JSON.stringify(devOrder));
 }
-function renderDevices() {
-  if (devDrag) return;   // a refresh must not replace the headings mid-drag
-  const cols = devColumns();
-  $('#devreset').hidden = !devOrder.length;
+function devRows() {
   const q = ui.q.trim().toLowerCase(), state = $('#devstate').value, link = $('#devlink').value;
   const all = S.nodes.filter((n) => n.kind !== 'group');
   const col = DEVCOLS.find((c) => c.id === devSort.id);
@@ -441,13 +461,21 @@ function renderDevices() {
       const d = typeof x === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
       return (devSort.desc ? -d : d) || (ipKey(a.ip) || 0) - (ipKey(b.ip) || 0);
     });
+  return { all, rows };
+}
+function renderDevices() {
+  if (devDrag || devResize) return;   // a refresh must not replace the headings mid-drag
+  const cols = devColumns(), { all, rows } = devRows();
+  $('#devreset').hidden = !devOrder.length && !devPrefs.hidden.length && !Object.keys(devPrefs.w).length;
   $('#devcount').textContent = `${rows.length} of ${all.length}`;
   if (!rows.length) return $('#devtable').replaceChildren(h('div', { class: 'empty' }, all.length ? 'Nothing matches these filters.' : 'No devices yet.'));
   const side = (e, th) => e.clientX > th.getBoundingClientRect().left + th.offsetWidth / 2;   // dropped on the right half: goes after
   const mark = (th, cls) => { th.classList.remove('drop-before', 'drop-after'); if (cls) th.classList.add(cls); };
+  const width = () => cols.reduce((sum, c) => sum + devWidth(c), 0);
+  const table = h('table', { class: 'dev wl', style: `width:${width()}px` });
   const head = cols.map((c) => h('th', { 'aria-sort': c.id === devSort.id ? (devSort.desc ? 'descending' : 'ascending') : null,
     draggable: 'true', title: 'Drag to move this column',
-    ondragstart: (e) => { devDrag = c.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.id); e.currentTarget.classList.add('dragging'); },
+    ondragstart: (e) => { if (devResize) return e.preventDefault(); devDrag = c.id; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.id); e.currentTarget.classList.add('dragging'); },
     ondragend: () => { devDrag = null; renderDevices(); },
     ondragover: (e) => { if (!devDrag || devDrag === c.id) return; e.preventDefault(); mark(e.currentTarget, side(e, e.currentTarget) ? 'drop-after' : 'drop-before'); },
     ondragleave: (e) => mark(e.currentTarget),
@@ -455,60 +483,135 @@ function renderDevices() {
     h('button', { class: 'sort', onclick: () => {
       devSort.desc = c.id === devSort.id ? !devSort.desc : false; devSort.id = c.id;
       store('devsort', `${devSort.id}:${devSort.desc ? 'desc' : 'asc'}`); renderDevices();
-    } }, c.label, h('span', { class: 'arrow' }, c.id === devSort.id ? (devSort.desc ? ' ▼' : ' ▲') : ''))));
-  $('#devtable').replaceChildren(h('table', { class: 'dev' }, h('thead', {}, h('tr', {}, head)),
+    } }, c.label, h('span', { class: 'arrow' }, c.id === devSort.id ? (devSort.desc ? ' ▼' : ' ▲') : '')),
+    h('span', { class: 'grip', title: 'Drag to resize', onpointerdown: (e) => {
+      e.preventDefault(); e.stopPropagation();
+      e.currentTarget.parentNode.draggable = false;
+      devResize = { c, x: e.clientX, w: devWidth(c), col: table.querySelector(`col[data-col="${c.id}"]`), table, width };
+      document.body.classList.add('colresize');
+    } })));
+  table.append(h('colgroup', {}, ...cols.map((c) => h('col', { 'data-col': c.id, style: `width:${devWidth(c)}px` }))),
+    h('thead', {}, h('tr', {}, head)),
     h('tbody', {}, rows.map((n) => h('tr', { class: n.online ? '' : 'offline', title: 'Show on the map', onclick: () => select(n.id, true) },
-      cols.map((c) => h('td', { class: c.num ? 'num' : null }, ...[].concat(c.cell(n)))))))));
+      cols.map((c) => h('td', { class: c.num ? 'num' : null }, ...[].concat(c.cell(n))))))));
+  $('#devtable').replaceChildren(table);
+}
+window.addEventListener('pointermove', (e) => {
+  if (!devResize) return;
+  devPrefs.w[devResize.c.id] = Math.max(WL_MIN, Math.round(devResize.w + e.clientX - devResize.x));
+  devResize.col.style.width = devWidth(devResize.c) + 'px';
+  devResize.table.style.width = devResize.width() + 'px';
+});
+const endDevResize = () => { if (!devResize) return; devResize = null; document.body.classList.remove('colresize'); saveDevPrefs(); renderDevices(); };
+window.addEventListener('pointerup', endDevResize);
+window.addEventListener('pointercancel', endDevResize);
+function toggleDevMenu(open) {
+  $('#devcols').hidden = !open;
+  $('#devcolbtn').setAttribute('aria-expanded', String(open));
+  if (!open) return;
+  $('#devcols').replaceChildren(...DEVCOLS.map((c) => { const fixed = c.id === 'ip' || c.id === 'name'; return h('label', {}, h('input', {
+    type: 'checkbox', checked: fixed || !devPrefs.hidden.includes(c.id) ? '' : null, disabled: fixed ? '' : null,
+    onchange: (e) => {
+      devPrefs.hidden = devPrefs.hidden.filter((id) => id !== c.id);
+      if (!e.target.checked) devPrefs.hidden.push(c.id);
+      saveDevPrefs(); renderDevices();
+    } }), ' ', c.label); }));
+}
+function exportDevices() {
+  const cols = devColumns(), { rows } = devRows();
+  const q = (v) => (/[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v);
+  const csv = [cols.map((c) => q(c.label)), ...rows.map((n) => cols.map((c) => q(cellText(c, n))))].map((r) => r.join(',')).join('\r\n');
+  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: `burrow-devices-${new Date().toISOString().slice(0, 10)}.csv` });
+  document.body.append(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+  return csv;
+}
+
+// ---------- issues ----------
+// Everything that wants a look, worst first. 'bad' and 'warn' count towards the number in the header; 'info' does not.
+let issueList = [], issueBy = new Map();
+function findIssues() {
+  const out = [], macs = new Set();
+  const add = (sev, title, detail, todo, go) => out.push({ sev, title, detail, todo, ...go });
+  if (S.storage_ok === false) {
+    add('bad', 'Settings will be lost on the next update', 'Burrow\'s data folder is not on a named Docker volume, so sources and saved logins vanish when the stack is updated.',
+      'Settings shows the two lines to add to the stack. Download a backup first.', { view: 'settings' });
+  }
+  for (const s of S.sources) {
+    if (s.ok === false) add(s.stale ? 'warn' : 'bad', `${s.name} is not answering`, (s.error || '') + (s.stale ? ' The map shows what it last reported.' : ''),
+      'Check its address and login in Settings.', { view: 'settings' });
+  }
+  for (const n of S.nodes) {
+    if (n.kind === 'group') continue;
+    if (!n.online) add('bad', `${n.name} is offline`, [KIND[n.kind] || n.kind, n.ip, n.since ? 'for ' + fmtAgo(n.since) : null].filter(Boolean).join(' · '),
+      'Check its power and cable, or remove it from the network controller if it is gone for good.', { node: n.id });
+    if (n.parent === '__unplaced__') add('warn', `${n.name} is not on the network map`, `${n.ip || 'It'} answers, but the network controller lists no device with that address.`,
+      'Usually a guest sharing another one\'s MAC address, or a device on a network the controller does not manage. Fix the MAC, or add the device by hand in Settings.', { node: n.id });
+    for (const p of n.platforms) {
+      const st = p.stats || {}, name = PLATFORM[p.platform] || p.platform;
+      const full = [['CPU', st.cpu, 90], ['memory', memPct(st), 92], ['disk', pct(st.disk_used, st.disk_max), 90]].filter(([, v, lim]) => v != null && v >= lim);
+      if (full.length) add('warn', `${n.name} is running hot`, `${name} host: ` + full.map(([k, v]) => `${k} at ${Math.round(v)}%`).join(', '),
+        'Open it to see which guests use the most.', { node: n.id });
+      for (const w of p.workloads) {
+        if (statusClass(w.status) === 'warn') add('warn', `${w.name} is ${w.status}`, `${TYPE[w.type] || w.type} on ${n.name}` + (alias(w) ? ` · ${alias(w)}` : ''),
+          'Open its host to look at it.', { node: n.id });
+        if (w.dup_mac && !macs.has(w.dup_mac.mac)) {   // one entry per shared address, not one per guest
+          macs.add(w.dup_mac.mac);
+          const shown = w.node_id && byId.get(w.node_id);
+          add('warn', 'Two guests share a MAC address',
+            [`${w.name} (${w.detail || w.type} on ${n.name})`, ...w.dup_mac.others.map((o) => `${o.name} (${o.detail || 'guest'} on ${o.host})`)].join(' and ')
+              + ` both use ${w.dup_mac.mac}.` + (shown ? ` The network lists one device for that address: ${shown.name}${shown.ip ? ', ' + shown.ip : ''}. The other guest cannot appear on the map.` : ''),
+            'Give one of them a new MAC address in the hypervisor (Hardware → Network Device), then restart it.', { node: n.id });
+        }
+      }
+    }
+    if (n.new) add('info', `${n.name} is new on the network`, [n.ip, n.mac, n.model, 'first seen ' + fmtWhen(n.first_seen)].filter(Boolean).join(' · '),
+      'Nothing to do if you recognise it.', { node: n.id });
+  }
+  const rank = { bad: 0, warn: 1, info: 2 };
+  return out.sort((a, b) => rank[a.sev] - rank[b.sev]);
+}
+function refreshIssues() {
+  issueList = findIssues();
+  issueBy = new Map();
+  for (const i of issueList) if (i.node && i.sev !== 'info' && issueBy.get(i.node) !== 'bad') issueBy.set(i.node, i.sev);
+}
+const EVENT = { offline: 'went offline', online: 'came back online', new: 'appeared for the first time', source_down: 'stopped answering Burrow', source_up: 'is answering Burrow again' };
+function renderIssues() {
+  const real = issueList.filter((i) => i.sev !== 'info'), info = issueList.filter((i) => i.sev === 'info');
+  const card = (i) => h('div', { class: 'card issue ' + i.sev },
+    dot(i.sev === 'info' ? 'ok' : i.sev),
+    h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.title), h('div', { class: 'sm' }, i.detail), h('div', { class: 'sm todo' }, i.todo)),
+    i.node ? h('button', { class: 'ghost', onclick: () => select(i.node, true) }, 'Show on map')
+      : i.view ? h('button', { class: 'ghost', onclick: () => setView(i.view) }, 'Open Settings') : null);
+  const events = [...(S.events || [])].reverse();
+  $('#issview .wrap').replaceChildren(...[
+    h('div', { class: 'set-h' }, h('h2', {}, real.length ? `${real.length} ${real.length === 1 ? 'thing needs' : 'things need'} attention` : 'Nothing needs attention')),
+    real.length ? real.map(card) : h('div', { class: 'card empty' }, S.demo ? 'This is the demo network.' : 'Every device is online and every source is answering.'),
+    info.length ? [h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Worth knowing')), info.map(card)] : null,
+    h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Recent changes')),
+    h('div', { class: 'card' }, events.length
+      ? events.map((e) => h('div', { class: 'event' }, dot(e.kind === 'offline' || e.kind === 'source_down' ? 'bad' : 'ok'),
+        h('span', { class: 'when' }, fmtWhen(e.t)), h('span', {}, h('b', {}, e.name || e.ip || e.id), ' ' + (EVENT[e.kind] || e.kind) + (e.ip && e.name ? ` (${e.ip})` : ''))))
+      : h('div', { class: 'sm' }, 'Nothing has changed since Burrow started keeping track.'))].flat(3).filter(Boolean));
 }
 
 // ---------- header ----------
-// Everything counted under "need attention": devices that are offline and guests in an odd state.
-function attention() {
-  const out = [], macs = new Set();
-  for (const n of S.nodes) {
-    if (!n.online) out.push({ node: n, cls: 'bad', title: n.name, sub: ['Offline', n.ip].filter(Boolean).join(' · ') });
-    for (const w of workloads(n)) {
-      if (statusClass(w.status) === 'warn') out.push({ node: n, cls: 'warn', title: w.name, sub: `${w.status} · ${TYPE[w.type] || w.type} on ${n.name}` });
-      if (w.dup_mac && !macs.has(w.dup_mac.mac)) {   // one entry per shared address, not one per guest
-        macs.add(w.dup_mac.mac);
-        out.push({ node: n, cls: 'warn', title: 'Two guests share a MAC address',
-          sub: `${w.name} on ${n.name} and ${w.dup_mac.others.join(', ')} both use ${w.dup_mac.mac}. The network lists one device per MAC, so only one of them can be on the map. Give one a new MAC.` });
-      }
-    }
-  }
-  return out;
-}
-function renderAttention() {
-  const box = $('#attn'), btn = $('#attnbtn');
-  if (box.hidden) return;
-  const items = attention();
-  if (!items.length || !btn) return toggleAttention(false);
-  const r = btn.getBoundingClientRect();
-  box.style.left = Math.max(8, Math.min(r.left, innerWidth - 340)) + 'px'; box.style.top = r.bottom + 8 + 'px';
-  box.replaceChildren(...items.map((it) => h('button', { onclick: () => { toggleAttention(false); select(it.node.id, true); } },
-    dot(it.cls), h('span', { class: 'grow' }, h('b', {}, it.title), h('span', { class: 'sm' }, it.sub)))));
-}
-function toggleAttention(open) {
-  $('#attn').hidden = !open;
-  const btn = $('#attnbtn');
-  if (btn) btn.setAttribute('aria-expanded', String(open));
-  renderAttention();
-}
 let summaryWas = '';
 function renderHeader() {
   const all = S.nodes.flatMap(workloads);
   const count = (t) => { const ws = all.filter((w) => w.type === t); return ws.length ? `${ws.filter((w) => w.status === 'running').length}/${ws.length}` : null; };
-  const warn = attention().length;
+  const real = issueList.filter((i) => i.sev !== 'info'), warn = real.length, worst = real.some((i) => i.sev === 'bad') ? 'bad' : 'warn';
   const item = (label, v, cls) => (v == null ? null : h('span', { class: cls || '' }, h('b', {}, String(v)), ' ' + label));
   const parts = [['devices', S.nodes.filter((n) => n.kind !== 'group').length], ['VMs', count('vm')], ['LXC', count('lxc')], ['containers', count('container')]];
-  const sig = JSON.stringify([parts, warn]);
+  const sig = JSON.stringify([parts, warn, worst]);
   if (sig !== summaryWas) {   // only when it changes, so the button is not swapped out mid-click
     summaryWas = sig;
     $('#summary').replaceChildren(...[...parts.map(([label, v]) => item(label, v)),
-      warn ? h('button', { id: 'attnbtn', class: 'warn', title: 'Show what needs attention', 'aria-haspopup': 'true', 'aria-expanded': String(!$('#attn').hidden),
-        onclick: () => toggleAttention($('#attn').hidden) }, h('b', {}, String(warn)), warn === 1 ? ' needs attention' : ' need attention') : null].filter(Boolean));
+      warn ? h('button', { id: 'attnbtn', class: 'warn ' + worst, title: 'Show what needs attention', onclick: () => setView('issues') },
+        h('b', {}, String(warn)), warn === 1 ? ' needs attention' : ' need attention') : null].filter(Boolean));
+    const badge = $('#issbadge');
+    badge.textContent = warn || ''; badge.hidden = !warn; badge.className = 'badge ' + worst;
   }
-  renderAttention();
   const age = Math.max(0, Math.round(Date.now() / 1000 - S.generated));
   $('#sources').replaceChildren(...S.sources.map((s) => h('span', { class: 'src', title: s.ok ? `${s.type} · ${s.ms} ms` : s.error, style: s.ok === false ? 'color:var(--red)' : '' },
     dot(s.ok ? 'ok' : s.ok === null ? '' : 'bad'), s.name + (s.stale ? ' (stale)' : ''))), h('span', {}, S.generated ? `· ${age}s ago` : ''));
@@ -516,15 +619,17 @@ function renderHeader() {
 }
 
 function render() {
+  refreshIssues();
   renderHeader();
   if (ui.view === 'map') { renderMap(); renderPanel(); }
   else if (ui.view === 'workloads') renderWorkloads();
   else if (ui.view === 'devices') renderDevices();
-  else if (st.mode === 'list' && st.auth && st.auth.authed && st.data) renderSettings();   // keeps the status dots live; never redraws an open form
+  else if (ui.view === 'issues') renderIssues();
+  else if (st.mode === 'list' && st.auth && st.auth.authed && st.data && !typing()) renderSettings();   // keeps the status dots live; never redraws an open form
 }
 function setView(v) {
   ui.view = v;
-  $('#mapview').hidden = v !== 'map'; $('#wlview').hidden = v !== 'workloads'; $('#devview').hidden = v !== 'devices'; $('#setview').hidden = v !== 'settings';
+  $('#mapview').hidden = v !== 'map'; $('#wlview').hidden = v !== 'workloads'; $('#devview').hidden = v !== 'devices'; $('#issview').hidden = v !== 'issues'; $('#setview').hidden = v !== 'settings';
   if (v === 'settings') openSettings();
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   render();
@@ -543,6 +648,7 @@ async function refresh() {
 }
 
 // ---------- settings ----------
+const typing = () => { const a = document.activeElement; return !!(a && a.closest && a.closest('#setview') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)); };   // do not redraw under someone's cursor
 const st = { auth: null, data: null, mode: 'list', type: null, id: null, values: {}, has: [], result: null, busy: false, error: null };
 
 async function api(method, path, body) {
@@ -606,19 +712,51 @@ function sourceList() {
         await openSettings(); refresh();
       } }, 'Remove'));
   });
+  const storage = st.data.storage || { ok: true };
   return h('div', {},
+    storage.ok ? null : h('div', { class: 'card alert' }, h('h2', {}, 'These settings will not survive an update'), h('p', {}, storage.why), h('p', { class: 'sm' }, 'Download a backup below before you update the stack.')),
     h('div', { class: 'set-h' }, h('h2', {}, 'Sources'), h('span', { class: 'grow' }),
       h('button', { class: 'primary', onclick: () => { st.mode = 'pick'; renderSettings(); } }, 'Add source'),
       h('button', { class: 'ghost', onclick: async () => { await api('POST', 'api/auth/logout').catch(() => {}); openSettings(); } }, 'Sign out')),
     cards.length ? cards : h('div', { class: 'card empty' }, 'No sources yet, so the map is showing demo data. Add UniFi first: it draws the map. Then add the hosts you want to click into.'),
-    cards.length ? finder() : null);
+    cards.length ? finder() : null,
+    notifyCard(), backupCard());
+}
+function notifyCard() {
+  if (st.hook == null) st.hook = st.data.webhook || '';
+  const say = (ok, message) => { st.hookMsg = { ok, message }; renderSettings(); };
+  const input = h('input', { type: 'text', value: st.hook, placeholder: 'http://homeassistant.local:8123/api/webhook/burrow', spellcheck: 'false', oninput: (e) => { st.hook = e.target.value; } });
+  return h('div', { class: 'card' }, h('h2', {}, 'Notifications'),
+    h('p', { class: 'sm' }, 'Burrow can tell another system when a device goes offline or comes back, a source stops answering, or something new joins the network. It sends a small JSON message with "title" and "message" to this address. In Home Assistant, make an automation with a Webhook trigger and paste its address here.'),
+    h('label', { class: 'field' }, h('span', {}, 'Webhook address (optional)'), input),
+    st.data.notify_error ? h('div', { class: 'result bad' }, 'The last message could not be sent: ' + st.data.notify_error) : null,
+    st.hookMsg ? h('div', { class: 'result ' + (st.hookMsg.ok ? 'good' : 'bad') }, st.hookMsg.message) : null,
+    h('div', { class: 'actions' },
+      h('button', { class: 'ghost', onclick: async () => { try { const r = await api('POST', 'api/settings/test-webhook', { webhook: st.hook }); say(r.ok, r.message); } catch (e) { say(false, e.message); } } }, 'Send a test'),
+      h('button', { class: 'primary', onclick: async () => { try { await api('PUT', 'api/settings', { webhook: st.hook }); st.data.webhook = st.hook; say(true, st.hook ? 'Saved.' : 'Saved. Notifications are off.'); } catch (e) { say(false, e.message); } } }, 'Save')));
+}
+function backupCard() {
+  const pick = h('input', { type: 'file', accept: '.json,application/json', hidden: '', onchange: async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!confirm(`Replace the current sources with the ${(data.sources || []).length} in this backup?`)) return;
+      await api('POST', 'api/restore', data);
+      st.hook = null; await openSettings(); refresh();
+    } catch (err) { alert('Could not restore: ' + err.message); }
+  } });
+  return h('div', { class: 'card' }, h('h2', {}, 'Backup'),
+    h('p', { class: 'sm' }, 'The backup file holds every source and its saved login in readable form. Keep it somewhere private.'),
+    h('div', { class: 'actions' }, h('a', { class: 'ghost btn', href: 'api/backup', download: '' }, 'Download backup'),
+      h('button', { class: 'ghost', onclick: () => pick.click() }, 'Restore from a backup…'), pick));
 }
 // Suggestions for sources: the server goes through the networks in the background and this draws how far it is.
 let scanTimer = null;
 async function pollScan() {
   clearTimeout(scanTimer);
   try { st.scan = await api('GET', 'api/discover'); } catch (e) { st.scan = { error: e.message }; }
-  if (st.mode === 'list' && ui.view === 'settings') renderSettings();   // never redraws an open form
+  if (st.mode === 'list' && ui.view === 'settings' && !typing()) renderSettings();   // never redraws an open form
   if (st.scan.running) scanTimer = setTimeout(pollScan, 400);
 }
 async function findServices() {
@@ -678,7 +816,8 @@ function finder() {
     h('div', { class: 'set-h', style: 'margin:0' },
       h('div', { class: 'grow' }, h('h2', {}, 'Find services'),
         h('p', { class: 'sm', style: 'margin:0' }, 'Goes through every address on your networks for Proxmox, Synology, Portainer and ESXi that have no source yet. It only asks each one what it is; you add the login.')),
-      h('button', { class: 'ghost', disabled: sc.running ? '' : null, onclick: findServices }, sc.running ? 'Looking…' : res ? 'Look again' : 'Find services')),
+      sc.running ? h('button', { class: 'ghost', onclick: async () => { await api('POST', 'api/discover/cancel').catch(() => {}); pollScan(); } }, 'Stop')
+        : h('button', { class: 'ghost', onclick: findServices }, res || sc.error ? 'Look again' : 'Find services')),
     sc.running || res ? scanPicture(sc) : null,
     summary ? h('div', { class: 'sm' + (sc.error ? ' err' : ''), style: 'margin-top:10px' }, summary,
       res && res.dismissed ? [' ', h('button', { class: 'lnk', onclick: () => dismiss({ restore: true }) }, `Show ${res.dismissed} dismissed`)] : null) : null,
@@ -756,10 +895,12 @@ $('#wltype').addEventListener('change', renderWorkloads);
 $('#wlstatus').addEventListener('change', renderWorkloads);
 $('#devstate').addEventListener('change', renderDevices);
 $('#devlink').addEventListener('change', renderDevices);
-$('#devreset').addEventListener('click', () => { devOrder = []; store('devcols', '[]'); renderDevices(); });
+$('#devreset').addEventListener('click', () => { devOrder = []; devPrefs.hidden = []; devPrefs.w = {}; store('devcols', '[]'); saveDevPrefs(); renderDevices(); });
+$('#devcolbtn').addEventListener('click', () => toggleDevMenu($('#devcols').hidden));
+$('#devcsv').addEventListener('click', exportDevices);
 $('#wlcolbtn').addEventListener('click', () => toggleWlMenu($('#wlcols').hidden));
 window.addEventListener('pointerdown', (e) => { if (!$('#wlcols').hidden && !e.target.closest('#wlcolwrap')) toggleWlMenu(false); });
-window.addEventListener('pointerdown', (e) => { if (!$('#attn').hidden && !e.target.closest('#attn, #attnbtn')) toggleAttention(false); });
+window.addEventListener('pointerdown', (e) => { if (!$('#devcols').hidden && !e.target.closest('#devcolwrap')) toggleDevMenu(false); });
 const setTheme = (t) => { document.documentElement.dataset.theme = t; store('theme', t); };
 setTheme(store('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 $('#theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
@@ -791,7 +932,7 @@ vp.addEventListener('wheel', (e) => {
 }, { passive: false });
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (!$('#attn').hidden) toggleAttention(false);
+  if (!$('#devcols').hidden) toggleDevMenu(false);
   else if (!$('#wlcols').hidden) toggleWlMenu(false);
   else if (ui.selected) select(null);
 });

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import secrets
 import time
@@ -10,12 +11,15 @@ from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import config, demo, discover, model, schema
+from .history import History, sentence
 from .collectors import TYPES
 from .store import SECRET_KEYS, Store
 
 log = logging.getLogger("burrow")
-state = {"generated": 0, "demo": False, "sources": [], "nodes": []}
+state = {"generated": 0, "demo": False, "sources": [], "nodes": [], "events": [], "storage_ok": True}
 store = Store()
+history = History()
+notify_state = {"error": None, "sent": 0}
 TIMEOUT = 25
 
 
@@ -118,8 +122,13 @@ class Poller:
                     pins[h["name"]] = pin
             nodes += [dict(n) for n in data["nodes"]]
             hosts += [{**h, "workloads": [dict(w) for w in h["workloads"]]} for h in data["hosts"]]
-        state.update(generated=time.time(), demo=False, sources=[{"id": s, **statuses[s]} for s in order],
-                     nodes=model.build(nodes, hosts, store.data.get("links"), pins))
+        built = model.build(nodes, hosts, store.data.get("links"), pins)
+        sources = [{"id": s, **statuses[s]} for s in order]
+        fresh = history.observe(built, sources)
+        state.update(generated=time.time(), demo=False, sources=sources, nodes=built, events=history.events[-60:],
+                     storage_ok=store.persistence()[0])
+        if fresh and store.data.get("webhook"):
+            asyncio.create_task(notify(fresh))
 
     async def _loop(self, sid, name, collector, statuses, order, devices):
         while True:
@@ -145,9 +154,28 @@ class Poller:
 poller = Poller()
 
 
+async def notify(events, url=None):
+    """Posts what changed to the webhook from Settings (Home Assistant, ntfy, anything that takes JSON)."""
+    url = url or store.data.get("webhook")
+    wanted = store.data.get("notify") or ["offline", "online", "source_down", "source_up", "new"]
+    events = [e for e in events if e["kind"] in wanted or e["kind"] == "test"]
+    if not url or not events:
+        return None
+    lines = [e["detail"] if e["kind"] == "test" else sentence(e) for e in events]
+    try:
+        async with httpx.AsyncClient(verify=False, timeout=10) as client:
+            r = await client.post(url, json={"title": "Burrow", "message": "; ".join(lines), "lines": lines, "events": events})
+            r.raise_for_status()
+        notify_state.update(error=None, sent=notify_state["sent"] + 1)
+    except Exception as e:  # a broken webhook must never disturb the map
+        notify_state["error"] = explain(e)
+    return notify_state["error"]
+
+
 @asynccontextmanager
 async def lifespan(app):
     store.load()
+    history.load()
     if not store.data.get("imported"):
         cfg = config.load()  # sources from a YAML config are taken over once, then managed in Settings
         if cfg:
@@ -158,6 +186,7 @@ async def lifespan(app):
                 log.warning("could not save settings to %s: %s", store.path, e)
     await poller.reload()
     yield
+    history.save(force=True)
     for t in poller.tasks:
         t.cancel()
 
@@ -312,8 +341,56 @@ def summarize(data):
 @app.get("/api/sources")
 async def list_sources(request: Request):
     require_admin(request)
+    ok, why = store.persistence()
     return {"types": schema.TYPES, "sources": [public(s) for s in store.data["sources"]],
-            "interval": store.data.get("interval", 30)}
+            "interval": store.data.get("interval", 30), "storage": {"ok": ok, "why": why},
+            "webhook": store.data.get("webhook") or "", "notify_error": notify_state["error"]}
+
+
+@app.put("/api/settings")
+async def save_settings(request: Request, body: dict = Body(...)):
+    require_admin(request)
+    url = str(body.get("webhook") or "").strip()
+    if url and not url.startswith(("http://", "https://")):
+        raise HTTPException(400, "The address must start with http:// or https://")
+    store.data["webhook"] = url
+    notify_state["error"] = None
+    save_or_fail()
+    return {"ok": True}
+
+
+@app.post("/api/settings/test-webhook")
+async def test_webhook(request: Request, body: dict = Body(...)):
+    require_admin(request)
+    url = str(body.get("webhook") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(400, "The address must start with http:// or https://")
+    error = await notify([{"t": int(time.time()), "kind": "test", "id": "test", "name": "Burrow",
+                           "detail": "This is a test message from Burrow."}], url)
+    return {"ok": not error, "message": error or "Sent. Check that it arrived."}
+
+
+@app.get("/api/backup")
+async def backup(request: Request):
+    """The whole settings file, saved logins included, to keep somewhere safe."""
+    require_admin(request)
+    return Response(json.dumps(store.data, indent=1), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="burrow-backup-{time.strftime("%Y%m%d")}.json"'})
+
+
+@app.post("/api/restore")
+async def restore(request: Request, body: dict = Body(...)):
+    require_admin(request)
+    sources = body.get("sources")
+    if not isinstance(sources, list) or not all(isinstance(s, dict) and s.get("type") in TYPES and s.get("id") for s in sources):
+        raise HTTPException(400, "That is not a Burrow backup file.")
+    keep_admin = store.data.get("admin")
+    store.data.update({k: v for k, v in body.items() if k in ("sources", "interval", "links", "dismissed", "webhook", "notify")})
+    store.data["admin"] = body.get("admin") if isinstance(body.get("admin"), dict) else keep_admin
+    store.data["imported"] = True
+    save_or_fail()
+    await poller.reload()
+    return {"ok": True, "sources": len(sources)}
 
 
 @app.post("/api/sources/test")
@@ -396,6 +473,16 @@ async def discover_services(request: Request):
                 scan_job["error"] = explain(e)
 
         scan_job["task"] = asyncio.create_task(run())
+    return scan_status()
+
+
+@app.post("/api/discover/cancel")
+async def discover_cancel(request: Request):
+    require_admin(request)
+    task = scan_job["task"]
+    if task and not task.done():
+        task.cancel()
+        scan_job["error"] = "Stopped before it finished."
     return scan_status()
 
 

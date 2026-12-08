@@ -13,6 +13,7 @@
     <button data-view="map" class="on">Map</button>
     <button data-view="workloads">Workloads</button>
     <button data-view="devices">Devices</button>
+    <button data-view="issues">Issues<span id="issbadge" class="badge" hidden></span></button>
     <button data-view="settings">Settings</button>
   </nav>
   <input id="search" type="search" placeholder="Search devices, VMs, containers…" autocomplete="off">
@@ -21,7 +22,6 @@
   <div id="sources"></div>
   <button id="theme" class="ghost" title="Light / dark">◐</button>
 </header>
-<div id="attn" hidden></div>
 <main>
   <section id="mapview">
     <div id="toolbar">
@@ -55,10 +55,17 @@
       <select id="devstate"><option value="all">Online and offline</option><option value="on">Online</option><option value="off">Offline</option></select>
       <select id="devlink"><option value="all">Wired and wireless</option><option value="wired">Wired</option><option value="wireless">Wireless</option></select>
       <span id="devcount"></span>
-      <button id="devreset" class="lnk" hidden>Reset column order</button>
+      <button id="devreset" class="lnk" hidden>Reset columns</button>
+      <div class="spacer"></div>
+      <button id="devcsv" class="ghost">Export CSV</button>
+      <div id="devcolwrap" class="colwrap">
+        <button id="devcolbtn" class="ghost" aria-haspopup="true" aria-expanded="false">Columns</button>
+        <div id="devcols" class="colmenu" hidden></div>
+      </div>
     </div>
     <div id="devtable"></div>
   </section>
+  <section id="issview" hidden><div class="wrap"></div></section>
   <section id="setview" hidden><div class="wrap"></div></section>
 </main>
 <script src="app.js"></script>
