@@ -207,7 +207,7 @@ function nodeEl(n, q) {
     return h('span', { class: `pf p-${p.platform}` + (bad ? ' warn' : ''), title: `${PLATFORM[p.platform] || p.platform}: ${run} of ${p.workloads.length} running` },
       h('i'), `${run}/${p.workloads.length}`);
   });
-  const cls = ['node', n.id === ui.selected && 'sel', !n.online && 'off', q && !matches(n, q) && 'dim', issueBy.has(n.id) && 'issue-' + issueBy.get(n.id)].filter(Boolean).join(' ');
+  const cls = ['node', n.id === ui.selected && 'sel', !n.online && 'off', q && !matches(n, q) && 'dim', issueBy.has(n.id) && 'issue-' + issueBy.get(n.id), n.id === ui.focus && 'focus'].filter(Boolean).join(' ');
   const state = !n.online ? 'bad' : wl.some((w) => statusClass(w.status) === 'warn') ? 'warn' : 'ok';
   return h('div', { class: cls, style: `left:${n.x}px;top:${n.y}px`, 'data-id': n.id, title: n.name },
     h('div', { class: 'ico' }, icon(nodeIcon(n)), n.kind === 'group' ? null : dot(state)),
@@ -252,11 +252,19 @@ function fit() {
 }
 function centerOn(n) {
   const vp = $('#viewport').getBoundingClientRect();
-  const avail = vp.width - ($('#panel').hidden ? 0 : $('#panel').offsetWidth);
+  const panel = $('#panel'), sheet = !panel.hidden && panel.offsetWidth >= vp.width - 2;   // on a phone the panel covers the bottom, not the side
+  const avail = vp.width - (panel.hidden || sheet ? 0 : panel.offsetWidth), tall = vp.height - (sheet ? panel.offsetHeight : 0);
   ui.tf.k = Math.max(ui.tf.k, 0.8);
   ui.tf.x = avail / 2 - (n.x + n.w / 2) * ui.tf.k;
-  ui.tf.y = vp.height / 2 - (n.y + n.h / 2) * ui.tf.k;
+  ui.tf.y = tall / 2 - (n.y + n.h / 2) * ui.tf.k;
   applyTf();
+}
+// Points the map at a device without leaving the panel that is open (used from a switch's port list).
+function focusNode(id) {
+  ui.focus = id;
+  renderMap(); renderPanel();
+  const n = placed.find((p) => p.id === id);
+  if (n) centerOn(n); else select(id, true);   // not drawn with the current filter: open it instead
 }
 
 // ---------- side panel ----------
@@ -371,11 +379,12 @@ function portsBlock(n) {
   const used = ports.filter((p) => p.up);
   return h('div', { class: 'plat' },
     h('div', { class: 'plat-h' }, h('h3', {}, 'Ports'), h('span', { class: 'count' }, `${used.length} of ${ports.length} in use` + (poe ? ` · PoE ${poe.toFixed(1)} W` : ''))),
-    h('div', { class: 'ports' }, ports.map((p) => h('button', { class: `port ${cls(p)}${p.sfp ? ' sfp' : ''}${p.uplink ? ' uplink' : ''}`, title: tip(p),
-      onclick: () => { const c = who(p)[0]; if (c) select(c.id, true); } }, String(p.idx), p.poe ? h('i', { title: 'Feeding power' }, '⚡') : null))),
+    h('div', { class: 'ports' }, ports.map((p) => h('button', { class: `port ${cls(p)}${p.sfp ? ' sfp' : ''}${p.uplink ? ' uplink' : ''}${who(p).some((c) => c.id === ui.focus) ? ' picked' : ''}`, title: tip(p),
+      onclick: () => { const c = who(p)[0]; if (c) focusNode(c.id); } }, String(p.idx), p.poe ? h('i', { title: 'Feeding power' }, '⚡') : null))),
     h('div', { class: 'sm legend2' }, h('i', { class: 'port fast' }), '1 GbE or faster', h('i', { class: 'port slow' }), 'slower', h('i', { class: 'port down' }), 'empty', h('span', { style: 'margin-left:6px' }, '⚡ feeding power (PoE)')),
+    h('div', { class: 'sm', style: 'margin:0 0 8px' }, 'Click a port or a name to find it on the map. Click the device on the map to open it.'),
     used.length ? h('div', { class: 'rows' }, used.map((p) => h('div', { class: 'row portrow' }, h('span', { class: 'pnum' }, String(p.idx)),
-      h('div', { class: 'grow' }, h('div', { class: 'nm' }, ...(who(p).length ? who(p).flatMap((c, k) => [k ? ', ' : null, h('button', { class: 'lnk', onclick: () => select(c.id, true) }, c.name)]).filter(Boolean) : [h('span', { class: 'sm', style: 'margin:0' }, 'something Burrow has no name for')]),
+      h('div', { class: 'grow' }, h('div', { class: 'nm' }, ...(who(p).length ? who(p).flatMap((c, k) => [k ? ', ' : null, h('button', { class: 'lnk' + (c.id === ui.focus ? ' on' : ''), title: 'Show on the map', onclick: () => focusNode(c.id) }, c.name)]).filter(Boolean) : [h('span', { class: 'sm', style: 'margin:0' }, 'something Burrow has no name for')]),
         p.uplink ? h('span', { class: 'chip' }, 'uplink') : null),
         h('div', { class: 'sm' }, [fmtSpeed(p.speed), p.poe ? `PoE ${p.poe.toFixed(1)} W` : null, p.rx != null || p.tx != null ? `↓ ${fmtRate(p.rx) || 0} ↑ ${fmtRate(p.tx) || 0}` : null].filter(Boolean).join(' · ')))))) : null);
 }
@@ -435,7 +444,7 @@ function renderPanel() {
   panel.dataset.for = n.id;
 }
 function select(id, center) {
-  ui.selected = id;
+  ui.selected = id; ui.focus = null;
   if (ui.view !== 'map' && id) setView('map');
   renderPanel(); renderMap();
   const n = id && placed.find((p) => p.id === id);

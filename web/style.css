@@ -261,3 +261,7 @@ table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
 .legend2 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 8px; } .legend2 .port { width: 14px; height: 11px; cursor: default; margin-left: 6px; } .legend2 .port:first-child { margin-left: 0; }
 .row.portrow { grid-template-columns: 22px minmax(0, 1fr); } .pnum { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); text-align: right; }
 .portrow .chip { margin-left: 6px; }
+.node.focus .ico { box-shadow: 0 0 0 4px var(--blue), 0 0 0 12px color-mix(in srgb, var(--blue) 25%, transparent); animation: focuspulse 1.2s ease-out 2; }
+@keyframes focuspulse { from { box-shadow: 0 0 0 4px var(--blue), 0 0 0 30px color-mix(in srgb, var(--blue) 0%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .node.focus .ico { animation: none; } }
+.port.picked { outline: 2px solid var(--text); outline-offset: 1px; }
