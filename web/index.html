@@ -29,10 +29,10 @@
         <option value="wired">Wired only</option>
         <option value="servers">Servers and guests only</option>
       </select>
-      <button id="fit" class="ghost">Fit</button>
       <span class="legend"><i class="l wired"></i>wired <i class="l wifi"></i>wireless <i class="l virt"></i>runs on</span>
     </div>
     <div id="viewport"><div id="stage"><svg id="links"></svg><div id="nodes"></div></div></div>
+    <button id="fit" class="mapbtn" title="Center the map" aria-label="Center the map"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
     <aside id="panel" hidden></aside>
   </section>
   <section id="wlview" hidden>
@@ -40,6 +40,11 @@
       <select id="wltype"><option value="all">All types</option><option value="vm">VMs</option><option value="lxc">LXC</option><option value="container">Containers</option></select>
       <select id="wlstatus"><option value="all">Any status</option><option value="ok">Running</option><option value="off">Stopped</option><option value="warn">Needs attention</option></select>
       <span id="wlcount"></span>
+      <div class="spacer"></div>
+      <div id="wlcolwrap">
+        <button id="wlcolbtn" class="ghost" aria-haspopup="true" aria-expanded="false">Columns</button>
+        <div id="wlcols" hidden></div>
+      </div>
     </div>
     <div id="wltable"></div>
   </section>

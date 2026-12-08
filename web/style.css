@@ -48,6 +48,10 @@ section[hidden] { display: none; }
 #viewport { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
 #viewport.drag { cursor: grabbing; }
 #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.mapbtn { position: absolute; z-index: 5; left: 12px; bottom: 12px; width: 36px; height: 36px; display: grid; place-items: center; padding: 0; cursor: pointer;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); }
+.mapbtn:hover { border-color: var(--blue); }
+.mapbtn svg { width: 20px; height: 20px; fill: none; stroke: var(--ico); stroke-width: 1.6; stroke-linecap: round; }
 #links { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 #links path { fill: none; stroke: var(--blue); stroke-width: 1.4; opacity: .75; }
 #links path.wireless { stroke: var(--green); stroke-dasharray: 5 4; }
@@ -117,9 +121,22 @@ a:hover, .lnk:hover { text-decoration: underline; }
 table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); padding: 6px 10px; background: var(--surface2); }
 td { padding: 5px 10px; border-top: 1px solid var(--line); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
-td.b { width: 130px; } tr.host td { background: var(--surface2); font-weight: 600; }
+tr.host td { background: var(--surface2); font-weight: 600; }
 tr.host .sm { font-weight: 400; color: var(--muted); margin-left: 8px; }
 tbody tr:not(.host):hover td { background: var(--surface2); }
+table.wl { table-layout: fixed; }
+table.wl td { max-width: none; }
+table.wl th { position: relative; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grip { position: absolute; top: 0; right: 0; bottom: 0; width: 9px; cursor: col-resize; touch-action: none; }
+.grip::after { content: ''; position: absolute; top: 5px; bottom: 5px; right: 3px; border-right: 1px solid var(--line); }
+.grip:hover::after, body.colresize .grip::after { border-color: var(--blue); }
+body.colresize { cursor: col-resize; user-select: none; }
+#wlcolwrap { position: relative; }
+#wlcols { position: absolute; z-index: 7; right: 0; top: calc(100% + 6px); min-width: 190px; display: flex; flex-direction: column; gap: 6px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; box-shadow: var(--shadow); }
+#wlcols[hidden] { display: none; }
+#wlcols label { display: flex; gap: 6px; align-items: center; cursor: pointer; white-space: nowrap; }
+#wlcols .lnk { text-align: left; margin-top: 4px; }
 .empty { padding: 40px; text-align: center; color: var(--muted); }
 
 /* ---------- settings ---------- */

@@ -300,8 +300,35 @@ function select(id, center) {
 }
 
 // ---------- workloads view ----------
+// Columns can be resized by dragging a header's right edge and hidden from the Columns menu.
+// `host` is what the column shows on a host's own row; the host's label spans the columns before the first of those.
+const up = (o) => h('span', { class: 'sm', style: 'margin:0' }, fmtUptime(o.uptime));
+const WLCOLS = [
+  { id: 'name', label: 'Name', w: 240, cell: (w) => [dot(statusClass(w.status)), ' ', w.name], tip: (w) => w.name },
+  { id: 'type', label: 'Type', w: 70, cell: (w) => h('span', { class: 'chip', style: 'margin:0' }, TYPE[w.type] || w.type) },
+  { id: 'status', label: 'Status', w: 100, cell: (w) => w.status },
+  { id: 'cpu', label: 'CPU', w: 130, cell: (w) => (w.status === 'running' ? bar(w.cpu) : ''), host: (st) => (st.cpu != null ? bar(st.cpu) : '') },
+  { id: 'mem', label: 'Memory', w: 130, cell: (w) => (w.status === 'running' ? bar(memPct(w), memLabel(w)) : ''),
+    host: (st) => (memPct(st) != null ? bar(memPct(st), memLabel(st)) : '') },
+  { id: 'uptime', label: 'Uptime', w: 150, cell: (w) => w.note || fmtUptime(w.uptime), host: up },
+  { id: 'detail', label: 'Image / detail', w: 280, cell: (w) => w.detail || '', tip: (w) => w.detail },
+  { id: 'group', label: 'Stack', w: 130, cell: (w) => w.group || '', tip: (w) => w.group },
+  { id: 'ports', label: 'Ports', w: 160, cell: (w) => (w.ports || []).join(', '), tip: (w) => (w.ports || []).join(', ') },
+];
+const WL_MIN = 50;
+const wlPrefs = (() => {
+  try { const p = JSON.parse(store('wlcols') || '{}'); return { hidden: p.hidden || [], w: p.w || {} }; } catch (e) { return { hidden: [], w: {} }; }
+})();
+const saveWl = () => store('wlcols', JSON.stringify(wlPrefs));
+const wlWidth = (c) => Math.max(WL_MIN, wlPrefs.w[c.id] || c.w);
+const wlVisible = () => WLCOLS.filter((c) => c.id === 'name' || !wlPrefs.hidden.includes(c.id));
+let wlDrag = null;   // a column being resized
+
 function renderWorkloads() {
+  if (wlDrag) return;   // a refresh must not replace the header under the pointer
   const q = ui.q.trim().toLowerCase(), type = $('#wltype').value, status = $('#wlstatus').value;
+  const cols = wlVisible();
+  const lead = Math.max(1, cols.findIndex((c) => c.host) < 0 ? cols.length : cols.findIndex((c) => c.host));
   const body = [];
   let shown = 0, total = 0;
   for (const n of S.nodes) for (const p of n.platforms) {
@@ -313,22 +340,53 @@ function renderWorkloads() {
     shown += ws.length;
     const st = p.stats || {};
     body.push(h('tr', { class: 'host' },
-      h('td', { colspan: 3 }, h('span', { class: `pf p-${p.platform}` }, h('i'), PLATFORM[p.platform] || p.platform), ' ',
+      h('td', { colspan: lead }, h('span', { class: `pf p-${p.platform}` }, h('i'), PLATFORM[p.platform] || p.platform), ' ',
         h('button', { class: 'lnk', style: 'font-weight:600', onclick: () => select(n.id, true) }, n.name), h('span', { class: 'sm' }, n.ip || '')),
-      h('td', { class: 'b' }, st.cpu != null ? bar(st.cpu) : ''), h('td', { class: 'b' }, memPct(st) != null ? bar(memPct(st), memLabel(st)) : ''),
-      h('td', { colspan: 3 }, h('span', { class: 'sm', style: 'margin:0' }, fmtUptime(st.uptime)))));
-    for (const w of ws) body.push(h('tr', {},
-      h('td', {}, dot(statusClass(w.status)), ' ', w.name),
-      h('td', {}, h('span', { class: 'chip', style: 'margin:0' }, TYPE[w.type] || w.type)),
-      h('td', {}, w.status),
-      h('td', { class: 'b' }, w.status === 'running' ? bar(w.cpu) : ''), h('td', { class: 'b' }, w.status === 'running' ? bar(memPct(w), memLabel(w)) : ''),
-      h('td', {}, w.note || fmtUptime(w.uptime)), h('td', { title: w.detail || '' }, w.detail || ''),
-      h('td', {}, [w.group, (w.ports || []).join(', ')].filter(Boolean).join(' · '))));
+      ...cols.slice(lead).map((c) => h('td', {}, c.host ? c.host(st) : ''))));
+    for (const w of ws) body.push(h('tr', {}, ...cols.map((c) => h('td', { title: (c.tip && c.tip(w)) || null }, ...[].concat(c.cell(w))))));
   }
   $('#wlcount').textContent = `${shown} of ${total}`;
-  $('#wltable').replaceChildren(body.length
-    ? h('table', {}, h('thead', {}, h('tr', {}, ['Name', 'Type', 'Status', 'CPU', 'Memory', 'Uptime', 'Image / detail', 'Stack · ports'].map((t) => h('th', {}, t)))), h('tbody', {}, body))
-    : h('div', { class: 'empty' }, total ? 'Nothing matches these filters.' : 'No hypervisors or container hosts configured yet.'));
+  if (!body.length) {
+    return $('#wltable').replaceChildren(h('div', { class: 'empty' }, total ? 'Nothing matches these filters.' : 'No hypervisors or container hosts configured yet.'));
+  }
+  const width = () => cols.reduce((sum, c) => sum + wlWidth(c), 0);
+  const table = h('table', { class: 'wl', style: `width:${width()}px` },
+    h('colgroup', {}, ...cols.map((c) => h('col', { 'data-col': c.id, style: `width:${wlWidth(c)}px` }))),
+    h('thead', {}, h('tr', {}, ...cols.map((c) => h('th', {}, c.label,
+      h('span', { class: 'grip', title: 'Drag to resize', onpointerdown: (e) => {
+        e.preventDefault();
+        wlDrag = { c, x: e.clientX, w: wlWidth(c), col: table.querySelector(`col[data-col="${c.id}"]`), table, width };
+        document.body.classList.add('colresize');
+      } }))))),
+    h('tbody', {}, body));
+  $('#wltable').replaceChildren(table);
+}
+window.addEventListener('pointermove', (e) => {
+  if (!wlDrag) return;
+  wlPrefs.w[wlDrag.c.id] = Math.max(WL_MIN, Math.round(wlDrag.w + e.clientX - wlDrag.x));
+  wlDrag.col.style.width = wlWidth(wlDrag.c) + 'px';
+  wlDrag.table.style.width = wlDrag.width() + 'px';
+});
+const endWlDrag = () => { if (!wlDrag) return; wlDrag = null; document.body.classList.remove('colresize'); saveWl(); };
+window.addEventListener('pointerup', endWlDrag);
+window.addEventListener('pointercancel', endWlDrag);
+
+function renderWlMenu() {
+  $('#wlcols').replaceChildren(
+    ...WLCOLS.map((c) => h('label', {}, h('input', {
+      type: 'checkbox', checked: c.id === 'name' || !wlPrefs.hidden.includes(c.id) ? '' : null, disabled: c.id === 'name' ? '' : null,
+      onchange: (e) => {
+        wlPrefs.hidden = wlPrefs.hidden.filter((id) => id !== c.id);
+        if (!e.target.checked) wlPrefs.hidden.push(c.id);
+        saveWl(); renderWorkloads();
+      },
+    }), ' ', c.label)),
+    h('button', { class: 'lnk', onclick: () => { wlPrefs.hidden = []; wlPrefs.w = {}; saveWl(); renderWlMenu(); renderWorkloads(); } }, 'Reset columns and widths'));
+}
+function toggleWlMenu(open) {
+  $('#wlcols').hidden = !open;
+  $('#wlcolbtn').setAttribute('aria-expanded', String(open));
+  if (open) renderWlMenu();
 }
 
 // ---------- header ----------
@@ -510,6 +568,8 @@ $('#clients').addEventListener('change', (e) => { ui.clients = e.target.value; s
 $('#fit').addEventListener('click', fit);
 $('#wltype').addEventListener('change', renderWorkloads);
 $('#wlstatus').addEventListener('change', renderWorkloads);
+$('#wlcolbtn').addEventListener('click', () => toggleWlMenu($('#wlcols').hidden));
+window.addEventListener('pointerdown', (e) => { if (!$('#wlcols').hidden && !e.target.closest('#wlcolwrap')) toggleWlMenu(false); });
 const setTheme = (t) => { document.documentElement.dataset.theme = t; store('theme', t); };
 setTheme(store('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 $('#theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
@@ -539,7 +599,11 @@ vp.addEventListener('wheel', (e) => {
   ui.tf.x = mx - ((mx - ui.tf.x) / ui.tf.k) * k; ui.tf.y = my - ((my - ui.tf.y) / ui.tf.k) * k; ui.tf.k = k;
   applyTf();
 }, { passive: false });
-window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ui.selected) select(null); });
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (!$('#wlcols').hidden) toggleWlMenu(false);
+  else if (ui.selected) select(null);
+});
 
 refresh();
 setInterval(refresh, 10000);
