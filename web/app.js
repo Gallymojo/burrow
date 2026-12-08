@@ -496,7 +496,44 @@ function sourceList() {
     h('div', { class: 'set-h' }, h('h2', {}, 'Sources'), h('span', { class: 'grow' }),
       h('button', { class: 'primary', onclick: () => { st.mode = 'pick'; renderSettings(); } }, 'Add source'),
       h('button', { class: 'ghost', onclick: async () => { await api('POST', 'api/auth/logout').catch(() => {}); openSettings(); } }, 'Sign out')),
-    cards.length ? cards : h('div', { class: 'card empty' }, 'No sources yet, so the map is showing demo data. Add UniFi first: it draws the map. Then add the hosts you want to click into.'));
+    cards.length ? cards : h('div', { class: 'card empty' }, 'No sources yet, so the map is showing demo data. Add UniFi first: it draws the map. Then add the hosts you want to click into.'),
+    cards.length ? finder() : null);
+}
+// Suggestions for sources: services found on devices that are already on the map.
+async function findServices() {
+  st.scan = { busy: true };
+  renderSettings();
+  try { st.scan = await api('POST', 'api/discover'); } catch (e) { st.scan = { error: e.message }; }
+  renderSettings();
+}
+function finder() {
+  const sc = st.scan || {}, types = st.data.types;
+  const taken = new Set(st.data.sources.map((s) => `${s.type}|${s.url || s.host}`));
+  const found = (sc.found || []).filter((f) => !taken.has(f.key));
+  const dismiss = async (body) => {
+    try { await api('POST', 'api/discover/dismiss', body); } catch (e) { return alert(e.message); }
+    if (body.restore) return findServices();
+    sc.found = sc.found.filter((f) => f.key !== body.key); sc.dismissed = (sc.dismissed || 0) + 1;
+    renderSettings();
+  };
+  const rows = found.map((f) => h('div', { class: 'found' },
+    h('div', { class: 'grow' },
+      h('div', { class: 'nm' }, f.name, h('span', { class: 'chip' }, (types[f.type] || {}).label || f.type)),
+      h('div', { class: 'sm' }, f.url || f.host)),
+    h('button', { class: 'primary', onclick: () => editSource({ type: f.type, name: f.name, url: f.url, host: f.host }) }, 'Add login'),
+    h('button', { class: 'ghost', title: 'Do not suggest this again', onclick: () => dismiss({ key: f.key }) }, 'Dismiss')));
+  const summary = sc.busy ? 'Looking… this takes a few seconds.'
+    : sc.error ? sc.error
+    : sc.found ? `${found.length ? found.length + ' found' : 'Nothing new found'} on ${sc.scanned} devices.`
+    : null;
+  return h('div', { class: 'card' },
+    h('div', { class: 'set-h', style: 'margin:0' },
+      h('div', { class: 'grow' }, h('h2', {}, 'Find services'),
+        h('p', { class: 'sm', style: 'margin:0' }, 'Checks the devices on the map for Proxmox, Synology, Portainer and ESXi that have no source yet. It only asks each one what it is; you add the login.')),
+      h('button', { class: 'ghost', disabled: sc.busy ? '' : null, onclick: findServices }, sc.found ? 'Look again' : 'Find services')),
+    summary ? h('div', { class: 'sm' + (sc.error ? ' err' : ''), style: 'margin-top:10px' }, summary,
+      sc.dismissed ? [' ', h('button', { class: 'lnk', onclick: () => dismiss({ restore: true }) }, `Show ${sc.dismissed} dismissed`)] : null) : null,
+    rows);
 }
 function typePicker() {
   return h('div', {},

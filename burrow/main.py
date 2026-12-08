@@ -9,7 +9,7 @@ import httpx
 from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import config, demo, model, schema
+from . import config, demo, discover, model, schema
 from .collectors import TYPES
 from .store import SECRET_KEYS, Store
 
@@ -347,6 +347,29 @@ async def edit_source(source_id: str, request: Request, body: dict = Body(...)):
     save_or_fail()
     await poller.reload()
     return public(src)
+
+
+@app.post("/api/discover")
+async def discover_services(request: Request):
+    """Looks for Proxmox, Synology, Portainer and ESXi on the devices already on the map."""
+    require_admin(request)
+    if state["demo"] or not state["nodes"]:
+        raise HTTPException(400, "Add your UniFi controller first: Burrow looks for services on the devices it has on the map.")
+    found, scanned, hidden = await discover.scan(state["nodes"], store.data["sources"], store.data.get("dismissed") or [])
+    return {"found": found, "scanned": scanned, "dismissed": hidden}
+
+
+@app.post("/api/discover/dismiss")
+async def discover_dismiss(request: Request, body: dict = Body(...)):
+    """Hide a suggestion for good, or with {"restore": true} bring all hidden ones back."""
+    require_admin(request)
+    dismissed = [] if body.get("restore") else list(store.data.get("dismissed") or [])
+    key = body.get("key")
+    if isinstance(key, str) and key and key not in dismissed and len(key) < 300:
+        dismissed.append(key)
+    store.data["dismissed"] = dismissed[-500:]
+    save_or_fail()
+    return {"ok": True}
 
 
 @app.delete("/api/sources/{source_id}")

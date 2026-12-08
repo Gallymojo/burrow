@@ -25,6 +25,12 @@ to get the details it asks for. For Portainer, see `portainer-stack.yml`.
 
 A source that fails shows red in the header and in Settings with the reason; the rest keeps working.
 
+**Find services** in Settings checks the devices on the map for Proxmox, Synology, Portainer and
+ESXi on their usual ports and lists the ones without a source, with the address filled in so you
+only add the login. It runs when you click it, asks each device what it is without signing in, and
+only looks at private addresses. A service on an unusual port, or on a device UniFi does not list,
+is not found: add it by hand.
+
 ## Notes
 
 - Burrow only reads. Give it read-only credentials.
