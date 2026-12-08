@@ -5,6 +5,14 @@ host lists its Proxmox / ESXi guests and Docker / Synology containers with CPU a
 Guests that are also devices on the network are tied back to their host and can be drawn nested
 under it.
 
+![The map with a Proxmox host selected](docs/map.png)
+
+| Workloads | Devices | Issues |
+|---|---|---|
+| ![Workloads](docs/workloads.png) | ![Devices](docs/devices.png) | ![Issues](docs/issues.png) |
+
+The screenshots show the demo network Burrow starts with before you add a source.
+
 ## Run
 
     docker compose up -d --build
