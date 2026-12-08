@@ -292,6 +292,13 @@ def merged(body, existing=None):
 
 def summarize(data):
     parts = []
+    by_hand = [n for n in data["nodes"] if n.get("manual")]
+    if by_hand and len(by_hand) == len(data["nodes"]):
+        n = by_hand[0]
+        if not n["ip"]:
+            return f"Saved, but \"{n['id'][7:]}\" is not an address Burrow can look up, so it will show as offline."
+        return (f"{n['name']} answers at {n['ip']}." if n["online"]
+                else f"Nothing answers at {n['ip']} right now. It can still be saved and will show as offline.")
     devices = [n for n in data["nodes"] if n["kind"] != "client"]
     if data["nodes"]:
         parts.append(f"{len(devices)} network devices and {len(data['nodes']) - len(devices)} clients")

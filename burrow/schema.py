@@ -77,6 +77,31 @@ TYPES = {
             _NAME, _DEVICE, _TLS,
         ],
     },
+    "device": {
+        "label": "Router, modem or other device",
+        "blurb": "A device your UniFi controller does not list, such as a pfSense router or a modem, "
+                 "drawn on the map where you say it connects.",
+        "help": [
+            "Give it a name and its IP address, then say what is plugged into it.",
+            "For a router that is usually your main switch. For a modem it is the router: add the router first.",
+            "Burrow shows it as online while something answers at that address.",
+        ],
+        "fields": [
+            {"key": "name", "label": "Name", "placeholder": "pfSense", "required": True},
+            {"key": "host", "label": "IP address", "placeholder": "192.168.1.1", "required": True},
+            {"key": "role", "label": "What it is", "kind": "select", "default": "gateway",
+             "options": [["gateway", "Router or firewall"], ["modem", "Modem"], ["switch", "Switch"],
+                         ["client", "Something else"]]},
+            {"key": "downlink", "label": "Devices plugged into it", "placeholder": "Main SW",
+             "hint": "Names, IP addresses or MACs of devices on the map, separated by commas."},
+            {"key": "uplink", "label": "Plugged into",
+             "hint": "The device it connects up to, if that is on the map. Leave empty for the top of the network."},
+            {"key": "url", "label": "Web page", "placeholder": "https://192.168.1.1", "advanced": True,
+             "hint": "Adds an \"Open web UI\" link to it on the map."},
+            {"key": "port", "label": "Port to check", "advanced": True,
+             "hint": "Burrow tries 443, 80, 53 and 22 to see whether it is on. Set this if it only answers on another port."},
+        ],
+    },
     "esxi": {
         "label": "VMware ESXi / vCenter",
         "blurb": "Virtual machines on an ESXi host or everything in a vCenter.",

@@ -66,7 +66,6 @@ def build(nodes, hosts, links=None, pins=None):
         n["mac"] = norm_mac(n.get("mac"))
         n.setdefault("platforms", [])
         n.setdefault("hosted_on", None)
-        index(n)
 
     def find(macs=(), ips=(), names=()):
         for m in macs:
@@ -79,6 +78,37 @@ def build(nodes, hosts, links=None, pins=None):
             if name and name.lower() in by_name:
                 return by_name[name.lower()]
         return None
+
+    # Devices added by hand. One the controller lists after all (same IP) is that device, renamed;
+    # then each is wired to what the person said it connects to.
+    by_hand = [n for n in nodes if n.get("manual")]
+    for m in by_hand:
+        twin = next((n for n in nodes if not n.get("manual") and n.get("ip") and n["ip"] == m.get("ip")), None)
+        if twin is not None:
+            twin.update(name=m["name"], kind=m["kind"], manual=m["manual"], url=m.get("url") or twin.get("url"))
+            nodes.remove(m)
+    for n in nodes:
+        index(n)
+    for n in [n for n in nodes if n.get("manual")]:
+        spot = n.pop("manual")
+        ref = lambda r: find([r], [r], [r])
+        up = next((x for x in map(ref, spot["uplink"]) if x is not None and x is not n), None)
+        if up is not None:
+            n["parent"] = up["id"]
+        for below in (x for x in map(ref, spot["downlink"]) if x is not None and x is not n):
+            below["parent"] = n["id"]
+            if not (below.get("link") or {}).get("type") or below["link"]["type"] == "none":
+                below["link"] = {"type": "wired"}
+    for n in nodes:   # "A is plugged into B" and "B is plugged into A": cut the loop instead of losing both
+        seen, at = {n["id"]}, n
+        while at is not None and at.get("parent"):
+            nxt = next((x for x in nodes if x["id"] == at["parent"]), None)
+            if nxt is not None and nxt["id"] in seen:
+                at["parent"] = None
+                break
+            if nxt is not None:
+                seen.add(nxt["id"])
+            at = nxt
 
     # 1. Put each hypervisor / docker host on the map node it corresponds to.
     placed = []

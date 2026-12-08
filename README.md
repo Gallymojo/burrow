@@ -22,6 +22,11 @@ to get the details it asks for. For Portainer, see `portainer-stack.yml`.
 | Portainer | containers per environment, stacks, ports      | access token                       |
 | Synology  | Container Manager containers, VMM guests       | DSM account without 2FA            |
 | ESXi      | VMs per host (ESXi or vCenter)                 | read-only user                     |
+| Device    | a router, modem or switch UniFi does not list  | none: you give its name and IP     |
+
+A **Device** source draws something the controller does not know, such as a pfSense router or a
+modem. You say what is plugged into it (for a router, usually the main switch) and Burrow puts it
+there; it shows as online while something answers at its address.
 
 A source that fails shows red in the header and in Settings with the reason; the rest keeps working.
 

@@ -14,6 +14,7 @@ const ICONS = {
   client: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
   wifi: '<path d="M5 12.5a10 10 0 0114 0M8 15.5a6 6 0 018 0"/><circle cx="12" cy="18.5" r=".8"/>',
   group: '<circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/>',
+  modem: '<rect x="3" y="11" width="18" height="7" rx="1.5"/><path d="M7 14.5h.01M10.5 14.5h.01M14 14.5h4M8 11V7M16 11V5"/>',
 };
 const PLATFORM = { proxmox: 'Proxmox', docker: 'Docker', esxi: 'ESXi', synology: 'Synology' };
 const TYPE = { vm: 'VM', lxc: 'LXC', container: 'CT' };
@@ -63,7 +64,7 @@ function bar(pct, label) {
 const memPct = (o) => (o.mem_pct != null ? o.mem_pct : o.mem_max ? (100 * (o.mem_used || 0)) / o.mem_max : null);
 const memLabel = (o) => (o.mem_max ? `${fmtBytes(o.mem_used || 0)} / ${fmtBytes(o.mem_max)}` : undefined);
 const workloads = (n) => n.platforms.flatMap((p) => p.workloads);
-const isInfra = (n) => ['gateway', 'switch', 'ap', 'device', 'group'].includes(n.kind);
+const isInfra = (n) => ['gateway', 'modem', 'switch', 'ap', 'device', 'group'].includes(n.kind);
 function nodeIcon(n) {
   if (n.kind !== 'client') return n.kind;
   if (n.platforms.some((p) => p.platform === 'synology')) return 'nas';
@@ -272,7 +273,7 @@ function renderPanel() {
   const l = n.link || {}, up = byId.get(n.parent);
   const fact = (k, v) => (v == null || v === '' ? null : h('div', {}, h('span', {}, k), String(v)));
   const uplink = up ? [up.name, l.port ? `port ${l.port}` : null, l.ssid].filter(Boolean).join(' · ') : null;
-  const kind = n.platforms.length && !n.hosted_on ? n.platforms.map((p) => PLATFORM[p.platform] || p.platform).join(' + ') + ' host' : n.hosted_on ? `${TYPE[n.hosted_on.type] || 'Guest'} on ${n.hosted_on.host}` : ({ gateway: 'Gateway', switch: 'Switch', ap: 'Access point', group: '' })[n.kind] ?? (l.type === 'wireless' ? 'Wireless client' : 'Wired client');
+  const kind = n.platforms.length && !n.hosted_on ? n.platforms.map((p) => PLATFORM[p.platform] || p.platform).join(' + ') + ' host' : n.hosted_on ? `${TYPE[n.hosted_on.type] || 'Guest'} on ${n.hosted_on.host}` : ({ gateway: 'Router', modem: 'Modem', switch: 'Switch', ap: 'Access point', group: '' })[n.kind] ?? (l.type === 'wireless' ? 'Wireless client' : 'Wired client');
   const kidsCount = S.nodes.filter((c) => c.parent === n.id).length;
   const scroll = panel.scrollTop;
   panel.replaceChildren(...[
@@ -392,7 +393,7 @@ function toggleWlMenu(open) {
 
 // ---------- devices view ----------
 // Every device with its address. Click a heading to sort by it; click again to reverse.
-const KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'Access point', device: 'Network device', client: 'Client' };
+const KIND = { gateway: 'Router', modem: 'Modem', switch: 'Switch', ap: 'Access point', device: 'Network device', client: 'Client' };
 const ipKey = (ip) => (ip ? ip.split('.').reduce((sum, part) => sum * 256 + (+part || 0), 0) : null);
 function devConnection(n) {
   const l = n.link || {}, up = byId.get(n.parent);
