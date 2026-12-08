@@ -124,7 +124,8 @@ a:hover, .lnk:hover { text-decoration: underline; }
 
 /* ---------- workloads view ---------- */
 #wlview, #devview { overflow: auto; padding: 14px; }
-#wlbar, #devbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+#wlbar, #devbar { display: flex; gap: 8px; align-items: center; margin: 0 auto 10px; max-width: var(--tw, none); }
+table.wl { margin: 0 auto; }
 #wlcount, #devcount { color: var(--muted); }
 table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); padding: 6px 10px; background: var(--surface2); }

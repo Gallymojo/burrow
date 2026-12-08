@@ -391,12 +391,13 @@ function renderWorkloads() {
       } }))))),
     h('tbody', {}, body));
   $('#wltable').replaceChildren(table);
+  $('#wlview').style.setProperty('--tw', table.style.width);
 }
 window.addEventListener('pointermove', (e) => {
   if (!wlDrag) return;
   wlPrefs.w[wlDrag.c.id] = Math.max(WL_MIN, Math.round(wlDrag.w + e.clientX - wlDrag.x));
   wlDrag.col.style.width = wlWidth(wlDrag.c) + 'px';
-  wlDrag.table.style.width = wlDrag.width() + 'px';
+  wlDrag.table.style.width = wlDrag.width() + 'px'; wlDrag.table.closest('section').style.setProperty('--tw', wlDrag.table.style.width);
 });
 const endWlDrag = () => { if (!wlDrag) return; wlDrag = null; document.body.classList.remove('colresize'); saveWl(); };
 window.addEventListener('pointerup', endWlDrag);
@@ -510,12 +511,13 @@ function renderDevices() {
     h('tbody', {}, rows.map((n) => h('tr', { class: n.online ? '' : 'offline', title: 'Show on the map', onclick: () => select(n.id, true) },
       cols.map((c) => h('td', { class: c.num ? 'num' : null }, ...[].concat(c.cell(n))))))));
   $('#devtable').replaceChildren(table);
+  $('#devview').style.setProperty('--tw', table.style.width);
 }
 window.addEventListener('pointermove', (e) => {
   if (!devResize) return;
   devPrefs.w[devResize.c.id] = Math.max(WL_MIN, Math.round(devResize.w + e.clientX - devResize.x));
   devResize.col.style.width = devWidth(devResize.c) + 'px';
-  devResize.table.style.width = devResize.width() + 'px';
+  devResize.table.style.width = devResize.width() + 'px'; devResize.table.closest('section').style.setProperty('--tw', devResize.table.style.width);
 });
 const endDevResize = () => { if (!devResize) return; devResize = null; document.body.classList.remove('colresize'); saveDevPrefs(); renderDevices(); };
 window.addEventListener('pointerup', endDevResize);
