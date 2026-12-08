@@ -43,14 +43,14 @@ class PfSense:
             "link": {"type": "wired", "port": None, "speed": None, "ssid": None, "signal": None, "band": None},
             "url": self.url,
             "meta": {
-                "version": version.get("version"), "uptime_text": system.get("uptime"),
+                "version": version.get("version"), "uptime_text": " ".join(str(system.get("uptime") or "").split()[:4]) or None,
                 "pf": {
                     "cpu": system.get("cpu_usage"), "mem": system.get("mem_usage"), "disk": system.get("disk_usage"),
                     "temp": system.get("temp_c"), "cpus": system.get("cpu_count"), "wan_ip": (wan or {}).get("ipaddr"),
                     "gateways": [{"name": g.get("name"), "status": g.get("status"), "loss": g.get("loss"),
                                   "delay": g.get("delay"), "monitor": g.get("monitorip")} for g in gateways],
                     "interfaces": [{"name": i.get("descr") or i.get("name"), "status": i.get("status"), "ip": i.get("ipaddr"),
-                                    "media": i.get("media")} for i in interfaces if i.get("enable", True)],
+                                    "media": i.get("media")} for i in interfaces if i.get("status") or i.get("ipaddr")],
                 },
             },
             "manual": {"uplink": refs(self.cfg.get("uplink"))[:1], "downlink": refs(self.cfg.get("downlink"))},
