@@ -15,6 +15,7 @@ import httpx
 from .util import host_of, resolve
 
 SOCKETS = 256            # connection attempts in flight
+PORT_DEADLINE = 12       # seconds to work out what one open port is, however it behaves
 REQUESTS = 24            # identity questions in flight
 MAX_NETWORKS = 8         # /24s swept, busiest first
 ALIVE_PORTS = (80, 443, 22, 445, 8006, 5000)   # enough to tell that an unlisted address is in use
@@ -193,7 +194,11 @@ async def scan(nodes, sources, client=None, probe=probe, report=None):
 
     async def ask(ip, port):
         async with requests:
-            hit = await identify(_Patient(client), ip, port)
+            try:
+                # Without this one camera stream or a device that never finishes its answer holds the search up for good.
+                hit = await asyncio.wait_for(identify(_Patient(client), ip, port), PORT_DEADLINE)
+            except asyncio.TimeoutError:
+                hit = None
         steps[2][0] += 1
         if hit and not any(h["ip"] == ip and h["type"] == hit[0] for h in report["hits"]):
             report["hits"].append({"ip": ip, "type": hit[0]})
