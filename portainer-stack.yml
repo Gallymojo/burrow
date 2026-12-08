@@ -1,9 +1,11 @@
 # Paste into Portainer > Stacks > Add stack > Web editor.
-# Build the image first: Images > Build a new image > Upload, name it burrow:latest.
+# The image is built by GitHub on every push to main. To update: pull the new image when
+# updating the stack ("Re-pull image and redeploy").
+# Keep the volume lines: without them every update starts with empty settings and saved logins.
 # Then open http://<host>:8080, go to Settings, set an admin password and add your sources there.
 services:
   burrow:
-    image: burrow:latest
+    image: ghcr.io/gallymojo/burrow:latest
     container_name: burrow
     restart: unless-stopped
     ports:
