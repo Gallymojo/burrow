@@ -230,7 +230,8 @@ function centerOn(n) {
 
 // ---------- side panel ----------
 function workloadRow(w) {
-  const sub = [w.detail, w.ports && w.ports.length ? w.ports.join(', ') : null, w.note || fmtUptime(w.uptime)].filter(Boolean).join(' · ');
+  const sub = [w.detail, w.ports && w.ports.length ? w.ports.join(', ') : null, w.note || fmtUptime(w.uptime),
+    w.dup_mac ? `same MAC as ${w.dup_mac.others.join(', ')}` : null].filter(Boolean).join(' · ');
   return h('div', { class: 'row' },
     h('span', { title: w.status }, dot(statusClass(w.status))),
     h('div', {},
@@ -392,11 +393,16 @@ function toggleWlMenu(open) {
 // ---------- header ----------
 // Everything counted under "need attention": devices that are offline and guests in an odd state.
 function attention() {
-  const out = [];
+  const out = [], macs = new Set();
   for (const n of S.nodes) {
     if (!n.online) out.push({ node: n, cls: 'bad', title: n.name, sub: ['Offline', n.ip].filter(Boolean).join(' · ') });
     for (const w of workloads(n)) {
       if (statusClass(w.status) === 'warn') out.push({ node: n, cls: 'warn', title: w.name, sub: `${w.status} · ${TYPE[w.type] || w.type} on ${n.name}` });
+      if (w.dup_mac && !macs.has(w.dup_mac.mac)) {   // one entry per shared address, not one per guest
+        macs.add(w.dup_mac.mac);
+        out.push({ node: n, cls: 'warn', title: 'Two guests share a MAC address',
+          sub: `${w.name} on ${n.name} and ${w.dup_mac.others.join(', ')} both use ${w.dup_mac.mac}. The network lists one device per MAC, so only one of them can be on the map. Give one a new MAC.` });
+      }
     }
   }
   return out;

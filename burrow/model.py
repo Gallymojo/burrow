@@ -105,6 +105,23 @@ def build(nodes, hosts, links=None, pins=None):
         })
         placed.append((h, node))
 
+    # A cloned or restored VM keeps its MAC address. The network controller lists one device per
+    # MAC, so only one of the two can appear on the map and both get tied to it: say so.
+    # Containers are left out: Docker hands out the same bridge MACs on every host.
+    owners = {}
+    for h, host_node in placed:
+        for w in h.get("workloads", []):
+            if w.get("type") in ("vm", "lxc"):
+                for mac in {norm_mac(m) for m in w.get("macs", ()) if m}:
+                    # keyed by guest, so one guest reported by two sources is not a duplicate of itself
+                    owners.setdefault(mac, {}).setdefault((host_node["id"], str(w.get("id"))), []).append((w, host_node))
+    for mac, sharing in owners.items():
+        if len(sharing) > 1:
+            for key, copies in sharing.items():
+                others = [f"{c[0][0]['name']} on {c[0][1]['name']}" for k, c in sharing.items() if k != key]
+                for w, _ in copies:
+                    w["dup_mac"] = {"mac": mac, "others": others}
+
     # 2. A VM/container that is also a device on the map gets linked to its host.
     for h, host_node in placed:
         for w in h.get("workloads", []):
