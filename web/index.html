@@ -12,6 +12,7 @@
   <nav id="tabs">
     <button data-view="map" class="on">Map</button>
     <button data-view="workloads">Workloads</button>
+    <button data-view="devices">Devices</button>
     <button data-view="settings">Settings</button>
   </nav>
   <input id="search" type="search" placeholder="Search devices, VMs, containers…" autocomplete="off">
@@ -48,6 +49,14 @@
       </div>
     </div>
     <div id="wltable"></div>
+  </section>
+  <section id="devview" hidden>
+    <div id="devbar">
+      <select id="devstate"><option value="all">Online and offline</option><option value="on">Online</option><option value="off">Offline</option></select>
+      <select id="devlink"><option value="all">Wired and wireless</option><option value="wired">Wired</option><option value="wireless">Wireless</option></select>
+      <span id="devcount"></span>
+    </div>
+    <div id="devtable"></div>
   </section>
   <section id="setview" hidden><div class="wrap"></div></section>
 </main>

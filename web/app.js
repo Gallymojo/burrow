@@ -390,6 +390,54 @@ function toggleWlMenu(open) {
   if (open) renderWlMenu();
 }
 
+// ---------- devices view ----------
+// Every device with its address. Click a heading to sort by it; click again to reverse.
+const KIND = { gateway: 'Gateway', switch: 'Switch', ap: 'Access point', device: 'Network device', client: 'Client' };
+const ipKey = (ip) => (ip ? ip.split('.').reduce((sum, part) => sum * 256 + (+part || 0), 0) : null);
+function devConnection(n) {
+  const l = n.link || {}, up = byId.get(n.parent);
+  if (l.type === 'wireless') return [l.ssid, l.band, l.signal != null ? l.signal + ' dBm' : null].filter(Boolean).join(' · ') || 'Wireless';
+  if (l.type === 'wired') return [up && up.kind !== 'group' ? up.name : null, l.port != null ? 'port ' + l.port : null].filter(Boolean).join(' · ') || 'Wired';
+  return '';
+}
+const devType = (n) => (n.hosted_on ? TYPE[n.hosted_on.type] || 'Guest' : n.platforms.length ? n.platforms.map((p) => PLATFORM[p.platform] || p.platform).join(', ') + ' host' : KIND[n.kind] || n.kind);
+const DEVCOLS = [
+  { id: 'ip', label: 'IP address', key: (n) => ipKey(n.ip), cell: (n) => n.ip || '' },
+  { id: 'name', label: 'Name', key: (n) => (n.name || '').toLowerCase(), cell: (n) => [dot(n.online ? 'ok' : 'bad'), ' ', n.name] },
+  { id: 'type', label: 'Type', key: (n) => devType(n).toLowerCase(), cell: devType },
+  { id: 'network', label: 'Network', key: (n) => ((n.meta || {}).network || '').toLowerCase() || null, cell: (n) => (n.meta || {}).network || '' },
+  { id: 'link', label: 'Connected to', key: (n) => devConnection(n).toLowerCase() || null, cell: devConnection },
+  { id: 'signal', label: 'Signal', key: (n) => (n.link || {}).signal ?? null, cell: (n) => ((n.link || {}).signal != null ? n.link.signal + ' dBm' : '') },
+  { id: 'host', label: 'Runs on', key: (n) => (n.hosted_on ? n.hosted_on.host.toLowerCase() : null), cell: (n) => (n.hosted_on ? n.hosted_on.host : '') },
+  { id: 'model', label: 'Maker / model', key: (n) => (n.model || '').toLowerCase() || null, cell: (n) => n.model || '' },
+  { id: 'mac', label: 'MAC address', key: (n) => n.mac || null, cell: (n) => n.mac || '' },
+  { id: 'uptime', label: 'Uptime', key: (n) => (n.meta || {}).uptime ?? null, cell: (n) => fmtUptime((n.meta || {}).uptime) },
+];
+const devSort = (() => { const [id, dir] = (store('devsort') || 'ip:asc').split(':'); return { id: DEVCOLS.some((c) => c.id === id) ? id : 'ip', desc: dir === 'desc' }; })();
+function renderDevices() {
+  const q = ui.q.trim().toLowerCase(), state = $('#devstate').value, link = $('#devlink').value;
+  const all = S.nodes.filter((n) => n.kind !== 'group');
+  const col = DEVCOLS.find((c) => c.id === devSort.id);
+  const rows = all.filter((n) => (state === 'all' || (state === 'on') === !!n.online) && (link === 'all' || (n.link || {}).type === link)
+    && (!q || [n.name, n.ip, n.mac, n.model, (n.meta || {}).network, devConnection(n)].some((s) => s && String(s).toLowerCase().includes(q))))
+    .sort((a, b) => {
+      const x = col.key(a), y = col.key(b);
+      if (x == null || y == null) return (x == null) - (y == null) || (ipKey(a.ip) || 0) - (ipKey(b.ip) || 0);   // blanks last, whichever way round
+      const d = typeof x === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
+      return (devSort.desc ? -d : d) || (ipKey(a.ip) || 0) - (ipKey(b.ip) || 0);
+    });
+  $('#devcount').textContent = `${rows.length} of ${all.length}`;
+  if (!rows.length) return $('#devtable').replaceChildren(h('div', { class: 'empty' }, all.length ? 'Nothing matches these filters.' : 'No devices yet.'));
+  const head = DEVCOLS.map((c) => h('th', { 'aria-sort': c.id === devSort.id ? (devSort.desc ? 'descending' : 'ascending') : null },
+    h('button', { class: 'sort', onclick: () => {
+      devSort.desc = c.id === devSort.id ? !devSort.desc : false; devSort.id = c.id;
+      store('devsort', `${devSort.id}:${devSort.desc ? 'desc' : 'asc'}`); renderDevices();
+    } }, c.label, h('span', { class: 'arrow' }, c.id === devSort.id ? (devSort.desc ? ' ▼' : ' ▲') : ''))));
+  $('#devtable').replaceChildren(h('table', { class: 'dev' }, h('thead', {}, h('tr', {}, head)),
+    h('tbody', {}, rows.map((n) => h('tr', { class: n.online ? '' : 'offline', title: 'Show on the map', onclick: () => select(n.id, true) },
+      DEVCOLS.map((c) => h('td', {}, ...[].concat(c.cell(n)))))))));
+}
+
 // ---------- header ----------
 // Everything counted under "need attention": devices that are offline and guests in an odd state.
 function attention() {
@@ -448,11 +496,12 @@ function render() {
   renderHeader();
   if (ui.view === 'map') { renderMap(); renderPanel(); }
   else if (ui.view === 'workloads') renderWorkloads();
+  else if (ui.view === 'devices') renderDevices();
   else if (st.mode === 'list' && st.auth && st.auth.authed && st.data) renderSettings();   // keeps the status dots live; never redraws an open form
 }
 function setView(v) {
   ui.view = v;
-  $('#mapview').hidden = v !== 'map'; $('#wlview').hidden = v !== 'workloads'; $('#setview').hidden = v !== 'settings';
+  $('#mapview').hidden = v !== 'map'; $('#wlview').hidden = v !== 'workloads'; $('#devview').hidden = v !== 'devices'; $('#setview').hidden = v !== 'settings';
   if (v === 'settings') openSettings();
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   render();
@@ -682,6 +731,8 @@ $('#clients').addEventListener('change', (e) => { ui.clients = e.target.value; s
 $('#fit').addEventListener('click', fit);
 $('#wltype').addEventListener('change', renderWorkloads);
 $('#wlstatus').addEventListener('change', renderWorkloads);
+$('#devstate').addEventListener('change', renderDevices);
+$('#devlink').addEventListener('change', renderDevices);
 $('#wlcolbtn').addEventListener('click', () => toggleWlMenu($('#wlcols').hidden));
 window.addEventListener('pointerdown', (e) => { if (!$('#wlcols').hidden && !e.target.closest('#wlcolwrap')) toggleWlMenu(false); });
 window.addEventListener('pointerdown', (e) => { if (!$('#attn').hidden && !e.target.closest('#attn, #attnbtn')) toggleAttention(false); });

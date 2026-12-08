@@ -123,9 +123,9 @@ a:hover, .lnk:hover { text-decoration: underline; }
 .bar.none { background: none; color: var(--muted); }
 
 /* ---------- workloads view ---------- */
-#wlview { overflow: auto; padding: 14px; }
-#wlbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
-#wlcount { color: var(--muted); }
+#wlview, #devview { overflow: auto; padding: 14px; }
+#wlbar, #devbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+#wlcount, #devcount { color: var(--muted); }
 table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); padding: 6px 10px; background: var(--surface2); }
 td { padding: 5px 10px; border-top: 1px solid var(--line); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
@@ -192,3 +192,9 @@ details { margin-top: 12px; } summary { cursor: pointer; color: var(--blue); }
 .netgrid i.hit, .key i.hit { background: var(--blue); }
 .key { display: flex; align-items: center; gap: 5px; } .key i { width: 9px; display: inline-block; margin-left: 8px; } .key i:first-child { margin-left: 0; }
 @media (prefers-reduced-motion: reduce) { .pbar i { transition: none; } }
+table.dev tbody tr { cursor: pointer; }
+table.dev tr.offline td { color: var(--muted); }
+table.dev td:first-child, table.dev td:nth-child(9) { font-variant-numeric: tabular-nums; }
+th .sort { font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
+th .sort:hover, th[aria-sort] .sort { color: var(--text); }
+th .arrow { display: inline-block; width: 1.2em; }
