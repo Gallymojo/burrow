@@ -22,11 +22,17 @@ to get the details it asks for. For Portainer, see `portainer-stack.yml`.
 | Portainer | containers per environment, stacks, ports      | access token                       |
 | Synology  | Container Manager containers, VMM guests       | DSM account without 2FA            |
 | ESXi      | VMs per host (ESXi or vCenter)                 | read-only user                     |
+| pfSense   | the router, WAN and gateway health, addresses  | REST API package key               |
 | Device    | a router, modem or switch UniFi does not list  | none: you give its name and IP     |
 
 A **Device** source draws something the controller does not know, such as a pfSense router or a
 modem. You say what is plugged into it (for a router, usually the main switch) and Burrow puts it
 there; it shows as online while something answers at its address.
+
+A **pfSense** source needs the REST API package on the firewall (System > REST API > Keys makes the
+key). It draws the router above whatever you say is plugged into it, shows WAN address, gateways,
+interfaces and load, raises an issue when a gateway is down or losing packets, and uses the DHCP
+leases and ARP table to give an address and name to devices the controller knows only by MAC.
 
 A source that fails shows red in the header and in Settings with the reason; the rest keeps working.
 
@@ -36,6 +42,31 @@ with the address filled in so you only add the login. It looks at about thirty c
 every port a known container publishes. It runs when you click it, takes up to a minute and shows how far it is as it goes, asks each
 service what it is without signing in, and only looks at private addresses. An intrusion detection
 system may notice it as a port scan.
+
+## Views
+
+- **Map**: the network as a tree. Devices with an issue get a red or amber ring.
+- **Workloads**: every VM, LXC and container. Columns can be resized and hidden.
+- **Devices**: every device by IP address. Click a heading to sort, drag it to move the column,
+  drag its edge to resize, hide columns from the Columns menu, and export what is shown as CSV.
+- **Issues**: everything that wants a look in one list, worst first, each with what to do about it:
+  offline devices and for how long, sources that stopped answering, guests in an odd state, two
+  guests sharing a MAC address, hosts that are not on the map, hosts short of CPU, memory or disk,
+  and a data folder that will not survive an update. Below it is a log of recent changes.
+
+Burrow remembers when each device was first seen and since when it has been on or off
+(`/data/history.json`). A device that appears later is marked new for a day.
+
+## Notifications and backup
+
+In Settings, give a **webhook address** and Burrow posts a JSON message (`title`, `message`,
+`lines`, `events`) when a device goes offline or comes back, a source stops answering or recovers,
+or a new device appears. A Home Assistant automation with a Webhook trigger can pass it on to your
+phone.
+
+**Download backup** saves every source with its login in one file; **Restore** loads it again. The
+file is readable, so keep it private. Settings shows a red warning when `/data` is not on a named
+volume, because then everything is lost each time the stack is updated.
 
 ## Notes
 

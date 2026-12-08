@@ -112,7 +112,7 @@ class Poller:
         self._rebuild(order, statuses, devices)
 
     def _rebuild(self, order, statuses, devices):
-        nodes, hosts, pins = [], [], {}
+        nodes, hosts, pins, leases = [], [], {}, []
         for sid in order:
             data = self.last.get(sid) or {"nodes": [], "hosts": []}
             device = devices.get(sid)
@@ -121,8 +121,9 @@ class Poller:
                 if pin:
                     pins[h["name"]] = pin
             nodes += [dict(n) for n in data["nodes"]]
+            leases += data.get("leases") or []
             hosts += [{**h, "workloads": [dict(w) for w in h["workloads"]]} for h in data["hosts"]]
-        built = model.build(nodes, hosts, store.data.get("links"), pins)
+        built = model.build(nodes, hosts, store.data.get("links"), pins, leases)
         sources = [{"id": s, **statuses[s]} for s in order]
         fresh = history.observe(built, sources)
         state.update(generated=time.time(), demo=False, sources=sources, nodes=built, events=history.events[-60:],
@@ -320,6 +321,8 @@ def merged(body, existing=None):
 
 
 def summarize(data):
+    if data.get("summary"):
+        return data["summary"]
     parts = []
     by_hand = [n for n in data["nodes"] if n.get("manual")]
     if by_hand and len(by_hand) == len(data["nodes"]):

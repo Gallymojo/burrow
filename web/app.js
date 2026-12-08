@@ -279,6 +279,20 @@ function platformBlock(p) {
     st.error ? h('div', { class: 'note' }, 'No containers listed: ' + st.error) : null,
     p.workloads.length ? h('div', { class: 'rows' }, rows) : h('div', { class: 'sm' }, 'Nothing running here.'));
 }
+function routerBlock(n) {
+  const pf = n.meta.pf, gwOk = (g) => (g.status || 'online') === 'online';
+  return h('div', { class: 'plat' },
+    h('div', { class: 'plat-h' }, h('span', { class: 'pf p-pfsense' }, h('i'), 'pfSense'), h('h3', {}, n.meta.version || ''),
+      h('span', { class: 'count' }, [pf.wan_ip ? 'WAN ' + pf.wan_ip : null, pf.temp ? Math.round(pf.temp) + ' °C' : null, n.meta.uptime_text ? 'up ' + n.meta.uptime_text : null].filter(Boolean).join(' · '))),
+    pf.cpu != null || pf.mem != null ? h('div', { class: 'hoststats' },
+      h('div', {}, h('span', {}, `CPU${pf.cpus ? ` · ${pf.cpus} cores` : ''}`), bar(pf.cpu)),
+      h('div', {}, h('span', {}, 'Memory'), bar(pf.mem)),
+      pf.disk != null ? h('div', {}, h('span', {}, 'Disk'), bar(pf.disk)) : null) : null,
+    pf.gateways.length ? h('div', { class: 'rows' }, h('div', { class: 'stack' }, 'Gateways'), pf.gateways.map((g) => h('div', { class: 'row' }, dot(gwOk(g) ? 'ok' : 'bad'),
+      h('div', { class: 'grow' }, h('div', { class: 'nm' }, g.name), h('div', { class: 'sm' }, [g.status || 'online', g.delay != null ? Math.round(g.delay) + ' ms' : null, g.loss != null ? g.loss + '% loss' : null, g.monitor ? 'checks ' + g.monitor : null].filter(Boolean).join(' · ')))))) : null,
+    pf.interfaces.length ? h('div', { class: 'rows' }, h('div', { class: 'stack' }, 'Interfaces'), pf.interfaces.map((i) => h('div', { class: 'row' }, dot(/^(up|associated)$/.test(i.status || '') ? 'ok' : ''),
+      h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.name), h('div', { class: 'sm' }, [i.ip, i.status, i.media].filter(Boolean).join(' · ')))))) : null);
+}
 function renderPanel() {
   const n = byId.get(ui.selected), panel = $('#panel');
   panel.hidden = !n;
@@ -297,12 +311,13 @@ function renderPanel() {
     h('div', { class: 'facts' },
       fact('IP address', n.ip), fact('MAC', n.mac), fact('Uplink', uplink),
       fact('Link', l.type === 'wireless' ? [l.signal != null ? l.signal + ' dBm' : null, l.band].filter(Boolean).join(' · ') : l.speed ? (l.speed >= 1000 ? l.speed / 1000 + ' GbE' : l.speed + ' Mb') : null),
-      fact('Uptime', fmtUptime(n.meta && n.meta.uptime)), fact('Connected', isInfra(n) && kidsCount ? kidsCount + ' devices' : null),
+      fact('Uptime', fmtUptime(n.meta && n.meta.uptime) || (n.meta && n.meta.uptime_text)), fact('Connected', isInfra(n) && kidsCount ? kidsCount + ' devices' : null),
       fact('Network', n.meta && n.meta.network), fact('Placed', n.meta && n.meta.matched_by), fact('Firmware', n.meta && n.meta.version),
       fact(n.online ? 'Online for' : 'Offline for', fmtAgo(n.since)), fact('First seen', fmtWhen(n.first_seen))),
     n.url ? h('div', { style: 'margin-top:10px' }, h('a', { href: n.url, target: '_blank', rel: 'noopener' }, 'Open web UI ↗')) : null,
     n.hosted_on ? h('div', { class: 'note' }, `Runs as ${TYPE[n.hosted_on.type] || 'guest'} “${n.hosted_on.workload}” on `,
       h('button', { class: 'lnk', onclick: () => select(n.hosted_on.node_id, true) }, n.hosted_on.host), ` (${PLATFORM[n.hosted_on.platform] || n.hosted_on.platform}).`) : null,
+    n.meta && n.meta.pf ? routerBlock(n) : null,
     n.platforms.map(platformBlock)].flat().filter(Boolean));
   panel.scrollTop = panel.dataset.for === n.id ? scroll : 0;
   panel.dataset.for = n.id;
@@ -544,6 +559,17 @@ function findIssues() {
     if (n.kind === 'group') continue;
     if (!n.online) add('bad', `${n.name} is offline`, [KIND[n.kind] || n.kind, n.ip, n.since ? 'for ' + fmtAgo(n.since) : null].filter(Boolean).join(' · '),
       'Check its power and cable, or remove it from the network controller if it is gone for good.', { node: n.id });
+    if (n.meta && n.meta.pf) {
+      const pf = n.meta.pf;
+      for (const g of pf.gateways) {
+        if ((g.status || 'online') !== 'online') add('bad', `Gateway ${g.name} is ${g.status}`, [n.name, g.loss != null ? g.loss + '% packet loss' : null, g.monitor ? 'checking ' + g.monitor : null].filter(Boolean).join(' · '),
+          'Your internet connection through this gateway may be down. Check the modem and the line.', { node: n.id });
+        else if (g.loss >= 10) add('warn', `Gateway ${g.name} is losing packets`, `${n.name} · ${g.loss}% packet loss` + (g.delay != null ? ` · ${Math.round(g.delay)} ms` : ''),
+          'A poor line or a struggling modem. Watch whether it clears.', { node: n.id });
+      }
+      const full = [['CPU', pf.cpu, 90], ['memory', pf.mem, 92], ['disk', pf.disk, 90]].filter(([, v, lim]) => v != null && v >= lim);
+      if (full.length) add('warn', `${n.name} is running hot`, 'pfSense: ' + full.map(([k, v]) => `${k} at ${Math.round(v)}%`).join(', '), 'Open it to see what is using it.', { node: n.id });
+    }
     if (n.parent === '__unplaced__') add('warn', `${n.name} is not on the network map`, `${n.ip || 'It'} answers, but the network controller lists no device with that address.`,
       'Usually a guest sharing another one\'s MAC address, or a device on a network the controller does not manage. Fix the MAC, or add the device by hand in Settings.', { node: n.id });
     for (const p of n.platforms) {

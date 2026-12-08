@@ -51,8 +51,18 @@ def _place_by_guests(h, nodes, find):
     return new
 
 
-def build(nodes, hosts, links=None, pins=None):
+def build(nodes, hosts, links=None, pins=None, leases=None):
     by_mac, by_ip, by_name = {}, {}, {}
+    # What the router knows about who has which address fills the gaps the network controller leaves.
+    lease_of = {norm_mac(l.get("mac")): l for l in leases or [] if l.get("mac")}
+    for n in nodes:
+        l = lease_of.get(norm_mac(n.get("mac")))
+        if l and not n.get("manual"):
+            if not n.get("ip") and l.get("ip"):
+                n["ip"] = l["ip"]
+                n.setdefault("meta", {})["ip_from"] = "the router's address table"
+            if l.get("name") and (not n.get("name") or norm_mac(n["name"]) == norm_mac(n.get("mac"))):
+                n["name"] = l["name"]
 
     def index(n):
         if n.get("mac"):
@@ -85,7 +95,9 @@ def build(nodes, hosts, links=None, pins=None):
     for m in by_hand:
         twin = next((n for n in nodes if not n.get("manual") and n.get("ip") and n["ip"] == m.get("ip")), None)
         if twin is not None:
-            twin.update(name=m["name"], kind=m["kind"], manual=m["manual"], url=m.get("url") or twin.get("url"))
+            twin.update(name=m["name"], kind=m["kind"], manual=m["manual"], url=m.get("url") or twin.get("url"),
+                        model=m.get("model") or twin.get("model"))
+            twin["meta"] = {**(twin.get("meta") or {}), **(m.get("meta") or {})}
             nodes.remove(m)
     for n in nodes:
         index(n)

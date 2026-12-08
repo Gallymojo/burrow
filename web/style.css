@@ -215,3 +215,4 @@ th .arrow { display: inline-block; width: 1.2em; }
 .chip.new { background: var(--blue); color: #fff; } .aka { margin-left: 8px; }
 a.btn { display: inline-block; color: inherit; } a.btn:hover { text-decoration: none; }
 table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
+.p-pfsense { --c: var(--blue); }

@@ -77,6 +77,27 @@ TYPES = {
             _NAME, _DEVICE, _TLS,
         ],
     },
+    "pfsense": {
+        "label": "pfSense",
+        "blurb": "Your router on the map, with WAN and gateway health, load, and the addresses it has handed out.",
+        "help": [
+            "Needs the REST API package on pfSense (System > Package Manager, then System > REST API).",
+            "In pfSense open System > REST API > Keys, add a key and paste it here. It is shown only once.",
+            "The key can do what the user who made it can do. For a read-only user, grant the GET privileges for "
+            "status/system, status/gateways, status/interfaces, status/dhcp_server/leases and diagnostics/arp_table.",
+            "Then say what is plugged into it, usually your main switch, so it is drawn at the top of the map.",
+        ],
+        "fields": [
+            {"key": "url", "label": "Address", "placeholder": "https://192.168.1.1", "required": True,
+             "hint": "What you type to open pfSense, including the port if it is not 443."},
+            {"key": "api_key", "label": "API key", "kind": "password", "required": True},
+            {"key": "downlink", "label": "Devices plugged into it", "placeholder": "Main SW",
+             "hint": "Names, IP addresses or MACs of devices on the map, separated by commas."},
+            {"key": "uplink", "label": "Plugged into", "advanced": True,
+             "hint": "The device it connects up to, for example a modem you added by hand."},
+            _NAME, _TLS,
+        ],
+    },
     "device": {
         "label": "Router, modem or other device",
         "blurb": "A device your UniFi controller does not list, such as a pfSense router or a modem, "
