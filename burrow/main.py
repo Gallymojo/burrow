@@ -20,6 +20,44 @@ state = {"generated": 0, "demo": False, "sources": [], "nodes": [], "events": []
 store = Store()
 history = History()
 notify_state = {"error": None, "sent": 0}
+LIMITS = {"cpu": 90, "mem": 92, "disk": 90}     # percent at which a host counts as running hot
+WAIT = 2                                        # minutes something must stay down before a message goes out
+DOWN = {"offline": "online", "source_down": "source_up", "workload_down": "workload_up"}
+waiting, told = {}, set()                       # event id -> (due, event); ids we have sent a "down" for
+
+
+def limits():
+    return {**LIMITS, **(store.data.get("limits") or {})}
+
+
+def mute_key(e):
+    return {"offline": "offline:", "online": "offline:", "source_down": "source:", "source_up": "source:"}.get(e["kind"], "") + e["id"]
+
+
+def due_messages(fresh, now=None):
+    """Which changes to send now. Something that goes down is held back for a few minutes, and if
+    it is back by then nothing is sent at all: a reboot or a blip is not worth a message."""
+    now = now or time.time()
+    wait = 60 * float(store.data.get("notify_after", WAIT))
+    muted = set(store.data.get("muted") or [])
+    out = []
+    for e in fresh:
+        if mute_key(e) in muted:
+            continue
+        if e["kind"] in DOWN:
+            if wait:
+                waiting[e["id"]] = (now + wait, e)
+            else:
+                told.add(e["id"]); out.append(e)
+        elif e["kind"] in DOWN.values():
+            if waiting.pop(e["id"], None) is None or e["id"] in told:
+                told.discard(e["id"]); out.append(e)
+        else:
+            out.append(e)
+    for ident, (due, e) in list(waiting.items()):
+        if due <= now:
+            del waiting[ident]; told.add(ident); out.append(e)
+    return out
 TIMEOUT = 25
 
 
@@ -127,9 +165,10 @@ class Poller:
         sources = [{"id": s, **statuses[s]} for s in order]
         fresh = history.observe(built, sources)
         state.update(generated=time.time(), demo=False, sources=sources, nodes=built, events=history.events[-60:],
-                     storage_ok=store.persistence()[0])
-        if fresh and store.data.get("webhook"):
-            asyncio.create_task(notify(fresh))
+                     storage_ok=store.persistence()[0], limits=limits(), muted=store.data.get("muted") or [])
+        send = due_messages(fresh)
+        if send and store.data.get("webhook"):
+            asyncio.create_task(notify(send))
 
     async def _loop(self, sid, name, collector, statuses, order, devices):
         while True:
@@ -158,7 +197,7 @@ poller = Poller()
 async def notify(events, url=None):
     """Posts what changed to the webhook from Settings (Home Assistant, ntfy, anything that takes JSON)."""
     url = url or store.data.get("webhook")
-    wanted = store.data.get("notify") or ["offline", "online", "source_down", "source_up", "new"]
+    wanted = store.data.get("notify") or ["offline", "online", "source_down", "source_up", "new", "workload_down", "workload_up"]
     events = [e for e in events if e["kind"] in wanted or e["kind"] == "test"]
     if not url or not events:
         return None
@@ -347,19 +386,43 @@ async def list_sources(request: Request):
     ok, why = store.persistence()
     return {"types": schema.TYPES, "sources": [public(s) for s in store.data["sources"]],
             "interval": store.data.get("interval", 30), "storage": {"ok": ok, "why": why},
-            "webhook": store.data.get("webhook") or "", "notify_error": notify_state["error"]}
+            "webhook": store.data.get("webhook") or "", "notify_error": notify_state["error"],
+            "notify_after": store.data.get("notify_after", WAIT), "limits": limits()}
 
 
 @app.put("/api/settings")
 async def save_settings(request: Request, body: dict = Body(...)):
     require_admin(request)
-    url = str(body.get("webhook") or "").strip()
-    if url and not url.startswith(("http://", "https://")):
-        raise HTTPException(400, "The address must start with http:// or https://")
-    store.data["webhook"] = url
-    notify_state["error"] = None
+    if "webhook" in body:
+        url = str(body.get("webhook") or "").strip()
+        if url and not url.startswith(("http://", "https://")):
+            raise HTTPException(400, "The address must start with http:// or https://")
+        store.data["webhook"] = url
+        notify_state["error"] = None
+    try:
+        if "notify_after" in body:
+            store.data["notify_after"] = min(120, max(0, round(float(body["notify_after"]), 1)))
+        if "limits" in body:
+            store.data["limits"] = {k: min(100, max(1, int(float(body["limits"][k])))) for k in LIMITS if k in body["limits"]}
+    except (TypeError, ValueError, AttributeError):
+        raise HTTPException(400, "Those need to be numbers.")
+    state.update(limits=limits())
     save_or_fail()
     return {"ok": True}
+
+
+@app.post("/api/mute")
+async def mute(request: Request, body: dict = Body(...)):
+    """Hide an issue you know about (a device that is meant to be off) and stop messages about it."""
+    require_admin(request)
+    keys = [str(k)[:300] for k in body.get("keys") or []][:200]
+    muted = [k for k in store.data.get("muted") or [] if k not in keys]
+    if body.get("muted", True):
+        muted += keys
+    store.data["muted"] = muted[-1000:]
+    state.update(muted=store.data["muted"])
+    save_or_fail()
+    return {"ok": True, "muted": store.data["muted"]}
 
 
 @app.post("/api/settings/test-webhook")
@@ -388,7 +451,7 @@ async def restore(request: Request, body: dict = Body(...)):
     if not isinstance(sources, list) or not all(isinstance(s, dict) and s.get("type") in TYPES and s.get("id") for s in sources):
         raise HTTPException(400, "That is not a Burrow backup file.")
     keep_admin = store.data.get("admin")
-    store.data.update({k: v for k, v in body.items() if k in ("sources", "interval", "links", "dismissed", "webhook", "notify")})
+    store.data.update({k: v for k, v in body.items() if k in ("sources", "interval", "links", "dismissed", "webhook", "notify", "notify_after", "limits", "muted")})
     store.data["admin"] = body.get("admin") if isinstance(body.get("admin"), dict) else keep_admin
     store.data["imported"] = True
     save_or_fail()

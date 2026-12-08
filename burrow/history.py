@@ -17,6 +17,7 @@ class History:
         self.created = time.time()
         self.devices = {}    # node id -> {"name", "ip", "first", "online", "since"}
         self.sources = {}    # source id -> {"name", "down": bool, "fails": int}
+        self.workloads = {}  # "node id|host name|workload name" -> {"running", "seen", "stopped"}
         self.events = []
         self.saved = 0
         self.dirty = False
@@ -27,6 +28,7 @@ class History:
                 d = json.load(f)
             self.created, self.devices = d.get("created", self.created), d.get("devices", {})
             self.sources, self.events = d.get("sources", {}), d.get("events", [])
+            self.workloads = d.get("workloads", {})
         except (OSError, ValueError):
             pass
 
@@ -38,7 +40,7 @@ class History:
             tmp = self.path + ".tmp"
             with open(tmp, "w") as f:
                 json.dump({"created": self.created, "devices": self.devices, "sources": self.sources,
-                           "events": self.events}, f)
+                           "workloads": self.workloads, "events": self.events}, f)
             os.replace(tmp, self.path)
             self.saved, self.dirty = time.time(), False
         except OSError:
@@ -82,6 +84,7 @@ class History:
         else:
             for n, d in arrivals:
                 self._event(out, now, "new", n["id"], n.get("name"), n.get("ip"))
+        self._workloads(nodes, out, now)
         for s in sources:
             if s.get("ok") is None:
                 continue
@@ -99,11 +102,52 @@ class History:
         self.save()
         return out
 
+    def _workloads(self, nodes, out, now):
+        """Notes when a guest or container that Burrow has seen running stops. One that was never
+        seen running (a finished set-up job, say) is left alone."""
+        for n in nodes:
+            down, up = [], []
+            for p in n.get("platforms") or []:
+                if (p.get("stats") or {}).get("error"):
+                    continue          # the list could not be read: that is not the same as stopped
+                for w in p.get("workloads") or []:
+                    key = f"{n['id']}|{p.get('name')}|{w.get('name')}"
+                    running = w.get("status") == "running"
+                    rec = self.workloads.get(key)
+                    if rec is None:
+                        rec = self.workloads[key] = {"running": running}
+                    elif rec["running"] != running:
+                        rec["running"] = running
+                        if running:
+                            if rec.pop("stopped", None):
+                                up.append(w)
+                        else:
+                            rec["stopped"] = int(now)
+                            down.append(w)
+                        self.dirty = True
+                    rec["seen"] = int(now)
+                    if not running and rec.get("stopped"):
+                        w["stopped_at"] = rec["stopped"]
+            if down:
+                self._event(out, now, "workload_down", "wl:" + n["id"], n.get("name"), n.get("ip"), _names(down))
+            if up:
+                self._event(out, now, "workload_up", "wl:" + n["id"], n.get("name"), n.get("ip"), _names(up))
+        if len(self.workloads) > 50:
+            for key in [k for k, r in self.workloads.items() if now - r.get("seen", now) > 7 * 86400]:
+                del self.workloads[key]
+
+
+def _names(ws):
+    names = sorted(w["name"] for w in ws)
+    return ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+
 
 WORDS = {"offline": "went offline", "online": "is back online", "new": "is new on the network",
          "source_down": "stopped answering Burrow", "source_up": "is answering Burrow again"}
 
 
 def sentence(e):
+    if e["kind"] in ("workload_down", "workload_up"):
+        return f"{e.get('detail')} {'stopped' if e['kind'] == 'workload_down' else 'running again'} on {e.get('name')}"
     who = e.get("name") or e.get("ip") or e.get("id")
     return f"{who} {WORDS.get(e['kind'], e['kind'])}" + (f" ({e['ip']})" if e.get("ip") and e.get("name") else "")

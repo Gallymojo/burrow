@@ -545,20 +545,21 @@ function exportDevices() {
 // Everything that wants a look, worst first. 'bad' and 'warn' count towards the number in the header; 'info' does not.
 let issueList = [], issueBy = new Map();
 function findIssues() {
-  const out = [], macs = new Set();
+  const out = [], macs = new Set(), muted = new Set(S.muted || []);
   const add = (sev, title, detail, todo, go) => out.push({ sev, title, detail, todo, ...go });
+  const lim = { cpu: 90, mem: 92, disk: 90, ...(S.limits || {}) };
   if (S.storage_ok === false) {
     add('bad', 'Settings will be lost on the next update', 'Burrow\'s data folder is not on a named Docker volume, so sources and saved logins vanish when the stack is updated.',
       'Settings shows the two lines to add to the stack. Download a backup first.', { view: 'settings' });
   }
   for (const s of S.sources) {
     if (s.ok === false) add(s.stale ? 'warn' : 'bad', `${s.name} is not answering`, (s.error || '') + (s.stale ? ' The map shows what it last reported.' : ''),
-      'Check its address and login in Settings.', { view: 'settings' });
+      'Check its address and login in Settings.', { view: 'settings', keys: ['source:' + s.id] });
   }
   for (const n of S.nodes) {
     if (n.kind === 'group') continue;
     if (!n.online) add('bad', `${n.name} is offline`, [KIND[n.kind] || n.kind, n.ip, n.since ? 'for ' + fmtAgo(n.since) : null].filter(Boolean).join(' · '),
-      'Check its power and cable, or remove it from the network controller if it is gone for good.', { node: n.id });
+      'Check its power and cable. If it is meant to be off, mute this.', { node: n.id, keys: ['offline:' + n.id] });
     if (n.meta && n.meta.pf) {
       const pf = n.meta.pf;
       for (const g of pf.gateways) {
@@ -567,26 +568,37 @@ function findIssues() {
         else if (g.loss >= 10) add('warn', `Gateway ${g.name} is losing packets`, `${n.name} · ${g.loss}% packet loss` + (g.delay != null ? ` · ${Math.round(g.delay)} ms` : ''),
           'A poor line or a struggling modem. Watch whether it clears.', { node: n.id });
       }
-      const full = [['CPU', pf.cpu, 90], ['memory', pf.mem, 92], ['disk', pf.disk, 90]].filter(([, v, lim]) => v != null && v >= lim);
-      if (full.length) add('warn', `${n.name} is running hot`, 'pfSense: ' + full.map(([k, v]) => `${k} at ${Math.round(v)}%`).join(', '), 'Open it to see what is using it.', { node: n.id });
+      const full = [['CPU', pf.cpu, lim.cpu], ['memory', pf.mem, lim.mem], ['disk', pf.disk, lim.disk]].filter(([, v, lim]) => v != null && v >= lim);
+      if (full.length) add('warn', `${n.name} is running hot`, 'pfSense: ' + full.map(([k, v]) => `${k} at ${Math.round(v)}%`).join(', '), 'Open it to see what is using it. The limits are in Settings.', { node: n.id, keys: ['hot:' + n.id] });
     }
     if (n.parent === '__unplaced__') add('warn', `${n.name} is not on the network map`, `${n.ip || 'It'} answers, but the network controller lists no device with that address.`,
-      'Usually a guest sharing another one\'s MAC address, or a device on a network the controller does not manage. Fix the MAC, or add the device by hand in Settings.', { node: n.id });
+      'Usually a guest sharing another one\'s MAC address, or a device on a network the controller does not manage. Fix the MAC, or add the device by hand in Settings.', { node: n.id, keys: ['unplaced:' + n.id] });
     for (const p of n.platforms) {
       const st = p.stats || {}, name = PLATFORM[p.platform] || p.platform;
-      const full = [['CPU', st.cpu, 90], ['memory', memPct(st), 92], ['disk', pct(st.disk_used, st.disk_max), 90]].filter(([, v, lim]) => v != null && v >= lim);
+      const full = [['CPU', st.cpu, lim.cpu], ['memory', memPct(st), lim.mem], ['disk', pct(st.disk_used, st.disk_max), lim.disk]].filter(([, v, lim]) => v != null && v >= lim);
       if (full.length) add('warn', `${n.name} is running hot`, `${name} host: ` + full.map(([k, v]) => `${k} at ${Math.round(v)}%`).join(', '),
-        'Open it to see which guests use the most.', { node: n.id });
+        'Open it to see which guests use the most. The limits are in Settings.', { node: n.id, keys: ['hot:' + n.id] });
+      // Guests and containers Burrow saw running that have since stopped; ones already muted are left out of the card.
+      const gone = p.workloads.filter((w) => w.stopped_at && w.status !== 'running').map((w) => ({ w, key: `stopped:${n.id}:${p.name}:${w.name}` }));
+      for (const part of [gone.filter((g) => !muted.has(g.key)), gone.filter((g) => muted.has(g.key))]) {
+        if (!part.length) continue;
+        const names = part.map((g) => g.w.name).sort(), when = Math.max(...part.map((g) => g.w.stopped_at));
+        const together = part.length > 2 && part.every((g) => Math.abs(g.w.stopped_at - when) < 300);
+        add(together ? 'bad' : 'warn', part.length === 1 ? `${names[0]} has stopped` : `${part.length} ${part[0].w.type === 'container' ? 'containers' : 'guests'} have stopped on ${n.name}`,
+          (part.length === 1 ? `${TYPE[part[0].w.type] || part[0].w.type} on ${n.name} · ${part[0].w.status}` : names.join(', ')) + ` · ${fmtAgo(when)} ago`
+            + (together ? '. They stopped together, which usually means the host restarted or had a problem.' : ''),
+          `Start ${part.length === 1 ? 'it' : 'them'} from ${name}. If ${part.length === 1 ? 'it is' : 'they are'} meant to be off, mute this.`, { node: n.id, keys: part.map((g) => g.key) });
+      }
       for (const w of p.workloads) {
         if (statusClass(w.status) === 'warn') add('warn', `${w.name} is ${w.status}`, `${TYPE[w.type] || w.type} on ${n.name}` + (alias(w) ? ` · ${alias(w)}` : ''),
-          'Open its host to look at it.', { node: n.id });
+          'Open its host to look at it.', { node: n.id, keys: [`state:${n.id}:${w.name}`] });
         if (w.dup_mac && !macs.has(w.dup_mac.mac)) {   // one entry per shared address, not one per guest
           macs.add(w.dup_mac.mac);
           const shown = w.node_id && byId.get(w.node_id);
           add('warn', 'Two guests share a MAC address',
             [`${w.name} (${w.detail || w.type} on ${n.name})`, ...w.dup_mac.others.map((o) => `${o.name} (${o.detail || 'guest'} on ${o.host})`)].join(' and ')
               + ` both use ${w.dup_mac.mac}.` + (shown ? ` The network lists one device for that address: ${shown.name}${shown.ip ? ', ' + shown.ip : ''}. The other guest cannot appear on the map.` : ''),
-            'Give one of them a new MAC address in the hypervisor (Hardware → Network Device), then restart it.', { node: n.id });
+            'Give one of them a new MAC address in the hypervisor (Hardware → Network Device), then restart it.', { node: n.id, keys: ['dupmac:' + w.dup_mac.mac] });
         }
       }
     }
@@ -594,30 +606,40 @@ function findIssues() {
       'Nothing to do if you recognise it.', { node: n.id });
   }
   const rank = { bad: 0, warn: 1, info: 2 };
+  for (const i of out) i.muted = !!(i.keys && i.keys.length && i.keys.every((k) => muted.has(k)));
   return out.sort((a, b) => rank[a.sev] - rank[b.sev]);
 }
 function refreshIssues() {
   issueList = findIssues();
   issueBy = new Map();
-  for (const i of issueList) if (i.node && i.sev !== 'info' && issueBy.get(i.node) !== 'bad') issueBy.set(i.node, i.sev);
+  for (const i of issueList) if (i.node && !i.muted && i.sev !== 'info' && issueBy.get(i.node) !== 'bad') issueBy.set(i.node, i.sev);
 }
 const EVENT = { offline: 'went offline', online: 'came back online', new: 'appeared for the first time', source_down: 'stopped answering Burrow', source_up: 'is answering Burrow again' };
+const live = () => issueList.filter((i) => i.sev !== 'info' && !i.muted);
+async function setMuted(i, on) {
+  try { S.muted = (await api('POST', 'api/mute', { keys: i.keys, muted: on })).muted; render(); }
+  catch (e) { alert(/sign in/i.test(e.message) ? 'Sign in under Settings first, then mute it here.' : e.message); }
+}
 function renderIssues() {
-  const real = issueList.filter((i) => i.sev !== 'info'), info = issueList.filter((i) => i.sev === 'info');
-  const card = (i) => h('div', { class: 'card issue ' + i.sev },
-    dot(i.sev === 'info' ? 'ok' : i.sev),
-    h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.title), h('div', { class: 'sm' }, i.detail), h('div', { class: 'sm todo' }, i.todo)),
-    i.node ? h('button', { class: 'ghost', onclick: () => select(i.node, true) }, 'Show on map')
-      : i.view ? h('button', { class: 'ghost', onclick: () => setView(i.view) }, 'Open Settings') : null);
+  const real = live(), info = issueList.filter((i) => i.sev === 'info'), quiet = issueList.filter((i) => i.muted && i.sev !== 'info');
+  const card = (i) => h('div', { class: 'card issue ' + (i.muted ? 'info muted' : i.sev) },
+    dot(i.sev === 'info' ? 'ok' : i.muted ? '' : i.sev),
+    h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.title), h('div', { class: 'sm' }, i.detail), i.muted ? null : h('div', { class: 'sm todo' }, i.todo)),
+    h('div', { class: 'btns' },
+      i.node ? h('button', { class: 'ghost', onclick: () => select(i.node, true) }, 'Show on map')
+        : i.view ? h('button', { class: 'ghost', onclick: () => setView(i.view) }, 'Open Settings') : null,
+      i.keys && i.sev !== 'info' ? h('button', { class: 'ghost', title: i.muted ? 'Count this as an issue again' : 'Hide this and send no messages about it', onclick: () => setMuted(i, !i.muted) }, i.muted ? 'Unmute' : 'Mute') : null));
   const events = [...(S.events || [])].reverse();
   $('#issview .wrap').replaceChildren(...[
     h('div', { class: 'set-h' }, h('h2', {}, real.length ? `${real.length} ${real.length === 1 ? 'thing needs' : 'things need'} attention` : 'Nothing needs attention')),
     real.length ? real.map(card) : h('div', { class: 'card empty' }, S.demo ? 'This is the demo network.' : 'Every device is online and every source is answering.'),
     info.length ? [h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Worth knowing')), info.map(card)] : null,
+    quiet.length ? [h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Muted')), quiet.map(card)] : null,
     h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Recent changes')),
     h('div', { class: 'card' }, events.length
-      ? events.map((e) => h('div', { class: 'event' }, dot(e.kind === 'offline' || e.kind === 'source_down' ? 'bad' : 'ok'),
-        h('span', { class: 'when' }, fmtWhen(e.t)), h('span', {}, h('b', {}, e.name || e.ip || e.id), ' ' + (EVENT[e.kind] || e.kind) + (e.ip && e.name ? ` (${e.ip})` : ''))))
+      ? events.map((e) => h('div', { class: 'event' }, dot(['offline', 'source_down', 'workload_down'].includes(e.kind) ? 'bad' : 'ok'),
+        h('span', { class: 'when' }, fmtWhen(e.t)), /^workload_/.test(e.kind) ? h('span', {}, h('b', {}, e.detail), ` ${e.kind === 'workload_down' ? 'stopped' : 'running again'} on ${e.name}`)
+          : h('span', {}, h('b', {}, e.name || e.ip || e.id), ' ' + (EVENT[e.kind] || e.kind) + (e.ip && e.name ? ` (${e.ip})` : ''))))
       : h('div', { class: 'sm' }, 'Nothing has changed since Burrow started keeping track.'))].flat(3).filter(Boolean));
 }
 
@@ -626,7 +648,7 @@ let summaryWas = '';
 function renderHeader() {
   const all = S.nodes.flatMap(workloads);
   const count = (t) => { const ws = all.filter((w) => w.type === t); return ws.length ? `${ws.filter((w) => w.status === 'running').length}/${ws.length}` : null; };
-  const real = issueList.filter((i) => i.sev !== 'info'), warn = real.length, worst = real.some((i) => i.sev === 'bad') ? 'bad' : 'warn';
+  const real = live(), warn = real.length, worst = real.some((i) => i.sev === 'bad') ? 'bad' : 'warn';
   const item = (label, v, cls) => (v == null ? null : h('span', { class: cls || '' }, h('b', {}, String(v)), ' ' + label));
   const parts = [['devices', S.nodes.filter((n) => n.kind !== 'group').length], ['VMs', count('vm')], ['LXC', count('lxc')], ['containers', count('container')]];
   const sig = JSON.stringify([parts, warn, worst]);
@@ -746,20 +768,37 @@ function sourceList() {
       h('button', { class: 'ghost', onclick: async () => { await api('POST', 'api/auth/logout').catch(() => {}); openSettings(); } }, 'Sign out')),
     cards.length ? cards : h('div', { class: 'card empty' }, 'No sources yet, so the map is showing demo data. Add UniFi first: it draws the map. Then add the hosts you want to click into.'),
     cards.length ? finder() : null,
-    notifyCard(), backupCard());
+    notifyCard(), limitsCard(), backupCard());
+}
+function limitsCard() {
+  if (!st.lim) st.lim = { ...(st.data.limits || { cpu: 90, mem: 92, disk: 90 }) };
+  const box = (k, label) => h('label', { class: 'field', style: 'flex:1' }, h('span', {}, label),
+    h('input', { type: 'number', min: '1', max: '100', value: st.lim[k], oninput: (e) => { st.lim[k] = e.target.value; } }));
+  return h('div', { class: 'card' }, h('h2', {}, 'Warning limits'),
+    h('p', { class: 'sm' }, 'A host or the router shows under Issues as running hot when it reaches one of these, in percent.'),
+    h('div', { style: 'display:flex;gap:12px' }, box('cpu', 'CPU'), box('mem', 'Memory'), box('disk', 'Disk')),
+    st.limMsg ? h('div', { class: 'result ' + (st.limMsg.ok ? 'good' : 'bad') }, st.limMsg.message) : null,
+    h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: async () => {
+      try { await api('PUT', 'api/settings', { limits: st.lim }); st.data.limits = { ...st.lim }; st.limMsg = { ok: true, message: 'Saved.' }; refresh(); }
+      catch (e) { st.limMsg = { ok: false, message: e.message }; }
+      renderSettings();
+    } }, 'Save')));
 }
 function notifyCard() {
-  if (st.hook == null) st.hook = st.data.webhook || '';
+  if (st.hook == null) { st.hook = st.data.webhook || ''; st.wait = st.data.notify_after ?? 2; }
   const say = (ok, message) => { st.hookMsg = { ok, message }; renderSettings(); };
   const input = h('input', { type: 'text', value: st.hook, placeholder: 'http://homeassistant.local:8123/api/webhook/burrow', spellcheck: 'false', oninput: (e) => { st.hook = e.target.value; } });
   return h('div', { class: 'card' }, h('h2', {}, 'Notifications'),
     h('p', { class: 'sm' }, 'Burrow can tell another system when a device goes offline or comes back, a source stops answering, or something new joins the network. It sends a small JSON message with "title" and "message" to this address. In Home Assistant, make an automation with a Webhook trigger and paste its address here.'),
     h('label', { class: 'field' }, h('span', {}, 'Webhook address (optional)'), input),
+    h('label', { class: 'field' }, h('span', {}, 'Minutes something must stay down before a message is sent'),
+      h('input', { type: 'number', min: '0', max: '120', step: '1', style: 'max-width:120px', value: st.wait, oninput: (e) => { st.wait = e.target.value; } }),
+      h('span', { class: 'sm' }, 'If it is back within that time, nothing is sent. 0 sends at once.')),
     st.data.notify_error ? h('div', { class: 'result bad' }, 'The last message could not be sent: ' + st.data.notify_error) : null,
     st.hookMsg ? h('div', { class: 'result ' + (st.hookMsg.ok ? 'good' : 'bad') }, st.hookMsg.message) : null,
     h('div', { class: 'actions' },
       h('button', { class: 'ghost', onclick: async () => { try { const r = await api('POST', 'api/settings/test-webhook', { webhook: st.hook }); say(r.ok, r.message); } catch (e) { say(false, e.message); } } }, 'Send a test'),
-      h('button', { class: 'primary', onclick: async () => { try { await api('PUT', 'api/settings', { webhook: st.hook }); st.data.webhook = st.hook; say(true, st.hook ? 'Saved.' : 'Saved. Notifications are off.'); } catch (e) { say(false, e.message); } } }, 'Save')));
+      h('button', { class: 'primary', onclick: async () => { try { await api('PUT', 'api/settings', { webhook: st.hook, notify_after: st.wait }); st.data.webhook = st.hook; st.data.notify_after = st.wait; say(true, st.hook ? 'Saved.' : 'Saved. Notifications are off.'); } catch (e) { say(false, e.message); } } }, 'Save')));
 }
 function backupCard() {
   const pick = h('input', { type: 'file', accept: '.json,application/json', hidden: '', onchange: async (e) => {
@@ -769,7 +808,7 @@ function backupCard() {
       const data = JSON.parse(await file.text());
       if (!confirm(`Replace the current sources with the ${(data.sources || []).length} in this backup?`)) return;
       await api('POST', 'api/restore', data);
-      st.hook = null; await openSettings(); refresh();
+      st.hook = null; st.lim = null; await openSettings(); refresh();
     } catch (err) { alert('Could not restore: ' + err.message); }
   } });
   return h('div', { class: 'card' }, h('h2', {}, 'Backup'),

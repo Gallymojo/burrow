@@ -163,7 +163,7 @@ body.colresize { cursor: col-resize; user-select: none; }
 .primary { background: var(--blue); color: #fff; border: 0; border-radius: 7px; padding: 5px 14px; cursor: pointer; font-weight: 600; }
 :root[data-theme=dark] .primary { color: #06101d; }
 button:disabled { opacity: .5; cursor: default; }
-#setview input[type=text], #setview input[type=password], #setview select { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); }
+#setview input[type=text], #setview input[type=number], #setview input[type=password], #setview select { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface2); }
 #setview input:focus, #setview select:focus { outline: 2px solid var(--blue); outline-offset: -1px; }
 .field { display: block; margin-top: 12px; }
 .field > span { display: block; font-weight: 600; margin-bottom: 4px; }
@@ -216,3 +216,4 @@ th .arrow { display: inline-block; width: 1.2em; }
 a.btn { display: inline-block; color: inherit; } a.btn:hover { text-decoration: none; }
 table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
 .p-pfsense { --c: var(--blue); }
+.issue .btns { display: flex; flex-direction: column; gap: 6px; flex: none; } .issue.muted { opacity: .7; }

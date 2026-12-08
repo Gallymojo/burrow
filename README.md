@@ -53,6 +53,10 @@ system may notice it as a port scan.
   offline devices and for how long, sources that stopped answering, guests in an odd state, two
   guests sharing a MAC address, hosts that are not on the map, hosts short of CPU, memory or disk,
   and a data folder that will not survive an update. Below it is a log of recent changes.
+  Containers and guests that Burrow saw running and that have since stopped are listed per host;
+  several stopping together are marked as a likely host restart. **Mute** hides an issue you know
+  about (a device that is meant to be off) and stops messages about it. The CPU, memory and disk
+  limits for "running hot" are set in Settings.
 
 Burrow remembers when each device was first seen and since when it has been on or off
 (`/data/history.json`). A device that appears later is marked new for a day.
@@ -62,7 +66,8 @@ Burrow remembers when each device was first seen and since when it has been on o
 In Settings, give a **webhook address** and Burrow posts a JSON message (`title`, `message`,
 `lines`, `events`) when a device goes offline or comes back, a source stops answering or recovers,
 or a new device appears. A Home Assistant automation with a Webhook trigger can pass it on to your
-phone.
+phone. Something that goes down is only reported once it has stayed down for a few minutes
+(two by default); if it is back sooner, nothing is sent.
 
 **Download backup** saves every source with its login in one file; **Restore** loads it again. The
 file is readable, so keep it private. Settings shows a red warning when `/data` is not on a named
