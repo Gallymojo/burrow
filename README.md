@@ -25,11 +25,12 @@ to get the details it asks for. For Portainer, see `portainer-stack.yml`.
 
 A source that fails shows red in the header and in Settings with the reason; the rest keeps working.
 
-**Find services** in Settings checks the devices on the map for Proxmox, Synology, Portainer and
-ESXi on their usual ports and lists the ones without a source, with the address filled in so you
-only add the login. It runs when you click it, asks each device what it is without signing in, and
-only looks at private addresses. A service on an unusual port, or on a device UniFi does not list,
-is not found: add it by hand.
+**Find services** in Settings goes through every address on the networks your devices sit on (up
+to eight /24s) and lists the Proxmox, Synology, Portainer and ESXi it finds that have no source yet,
+with the address filled in so you only add the login. It looks at about thirty common web ports plus
+every port a known container publishes. It runs when you click it, takes up to a minute, asks each
+service what it is without signing in, and only looks at private addresses. An intrusion detection
+system may notice it as a port scan.
 
 ## Notes
 

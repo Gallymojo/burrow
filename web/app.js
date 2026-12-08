@@ -508,7 +508,7 @@ async function findServices() {
 }
 function finder() {
   const sc = st.scan || {}, types = st.data.types;
-  const taken = new Set(st.data.sources.map((s) => `${s.type}|${s.url || s.host}`));
+  const taken = new Set(st.data.sources.map((s) => `${s.type}|${s.url || s.host + (s.port && String(s.port) !== '443' ? ':' + s.port : '')}`));
   const found = (sc.found || []).filter((f) => !taken.has(f.key));
   const dismiss = async (body) => {
     try { await api('POST', 'api/discover/dismiss', body); } catch (e) { return alert(e.message); }
@@ -519,17 +519,17 @@ function finder() {
   const rows = found.map((f) => h('div', { class: 'found' },
     h('div', { class: 'grow' },
       h('div', { class: 'nm' }, f.name, h('span', { class: 'chip' }, (types[f.type] || {}).label || f.type)),
-      h('div', { class: 'sm' }, f.url || f.host)),
-    h('button', { class: 'primary', onclick: () => editSource({ type: f.type, name: f.name, url: f.url, host: f.host }) }, 'Add login'),
+      h('div', { class: 'sm' }, (f.url || f.host + (f.port ? ':' + f.port : '')) + (f.on_map ? '' : ' · not a device on the map'))),
+    h('button', { class: 'primary', onclick: () => editSource({ type: f.type, name: f.name === f.ip ? '' : f.name, url: f.url, host: f.host, port: f.port }) }, 'Add login'),
     h('button', { class: 'ghost', title: 'Do not suggest this again', onclick: () => dismiss({ key: f.key }) }, 'Dismiss')));
-  const summary = sc.busy ? 'Looking… this takes a few seconds.'
+  const summary = sc.busy ? 'Looking… this can take up to a minute.'
     : sc.error ? sc.error
-    : sc.found ? `${found.length ? found.length + ' found' : 'Nothing new found'} on ${sc.scanned} devices.`
+    : sc.found ? `${found.length ? found.length + ' found' : 'Nothing new found'}. Tried ${sc.addresses} addresses on ${sc.networks.join(', ')}; ${sc.answered} are in use.`
     : null;
   return h('div', { class: 'card' },
     h('div', { class: 'set-h', style: 'margin:0' },
       h('div', { class: 'grow' }, h('h2', {}, 'Find services'),
-        h('p', { class: 'sm', style: 'margin:0' }, 'Checks the devices on the map for Proxmox, Synology, Portainer and ESXi that have no source yet. It only asks each one what it is; you add the login.')),
+        h('p', { class: 'sm', style: 'margin:0' }, 'Goes through every address on your networks for Proxmox, Synology, Portainer and ESXi that have no source yet. It only asks each one what it is; you add the login.')),
       h('button', { class: 'ghost', disabled: sc.busy ? '' : null, onclick: findServices }, sc.found ? 'Look again' : 'Find services')),
     summary ? h('div', { class: 'sm' + (sc.error ? ' err' : ''), style: 'margin-top:10px' }, summary,
       sc.dismissed ? [' ', h('button', { class: 'lnk', onclick: () => dismiss({ restore: true }) }, `Show ${sc.dismissed} dismissed`)] : null) : null,

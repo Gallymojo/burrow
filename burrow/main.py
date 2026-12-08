@@ -351,12 +351,11 @@ async def edit_source(source_id: str, request: Request, body: dict = Body(...)):
 
 @app.post("/api/discover")
 async def discover_services(request: Request):
-    """Looks for Proxmox, Synology, Portainer and ESXi on the devices already on the map."""
+    """Looks for Proxmox, Synology, Portainer and ESXi on the networks the map's devices sit on."""
     require_admin(request)
     if state["demo"] or not state["nodes"]:
         raise HTTPException(400, "Add your UniFi controller first: Burrow looks for services on the devices it has on the map.")
-    found, scanned, hidden = await discover.scan(state["nodes"], store.data["sources"], store.data.get("dismissed") or [])
-    return {"found": found, "scanned": scanned, "dismissed": hidden}
+    return await discover.scan(state["nodes"], store.data["sources"], store.data.get("dismissed") or [])
 
 
 @app.post("/api/discover/dismiss")
