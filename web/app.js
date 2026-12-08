@@ -390,13 +390,48 @@ function toggleWlMenu(open) {
 }
 
 // ---------- header ----------
+// Everything counted under "need attention": devices that are offline and guests in an odd state.
+function attention() {
+  const out = [];
+  for (const n of S.nodes) {
+    if (!n.online) out.push({ node: n, cls: 'bad', title: n.name, sub: ['Offline', n.ip].filter(Boolean).join(' · ') });
+    for (const w of workloads(n)) {
+      if (statusClass(w.status) === 'warn') out.push({ node: n, cls: 'warn', title: w.name, sub: `${w.status} · ${TYPE[w.type] || w.type} on ${n.name}` });
+    }
+  }
+  return out;
+}
+function renderAttention() {
+  const box = $('#attn'), btn = $('#attnbtn');
+  if (box.hidden) return;
+  const items = attention();
+  if (!items.length || !btn) return toggleAttention(false);
+  const r = btn.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(r.left, innerWidth - 340)) + 'px'; box.style.top = r.bottom + 8 + 'px';
+  box.replaceChildren(...items.map((it) => h('button', { onclick: () => { toggleAttention(false); select(it.node.id, true); } },
+    dot(it.cls), h('span', { class: 'grow' }, h('b', {}, it.title), h('span', { class: 'sm' }, it.sub)))));
+}
+function toggleAttention(open) {
+  $('#attn').hidden = !open;
+  const btn = $('#attnbtn');
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+  renderAttention();
+}
+let summaryWas = '';
 function renderHeader() {
   const all = S.nodes.flatMap(workloads);
   const count = (t) => { const ws = all.filter((w) => w.type === t); return ws.length ? `${ws.filter((w) => w.status === 'running').length}/${ws.length}` : null; };
-  const warn = all.filter((w) => statusClass(w.status) === 'warn').length + S.nodes.filter((n) => !n.online).length;
+  const warn = attention().length;
   const item = (label, v, cls) => (v == null ? null : h('span', { class: cls || '' }, h('b', {}, String(v)), ' ' + label));
-  $('#summary').replaceChildren(...[item('devices', S.nodes.filter((n) => n.kind !== 'group').length), item('VMs', count('vm')), item('LXC', count('lxc')),
-    item('containers', count('container')), warn ? item('need attention', warn, 'warn') : null].filter(Boolean));
+  const parts = [['devices', S.nodes.filter((n) => n.kind !== 'group').length], ['VMs', count('vm')], ['LXC', count('lxc')], ['containers', count('container')]];
+  const sig = JSON.stringify([parts, warn]);
+  if (sig !== summaryWas) {   // only when it changes, so the button is not swapped out mid-click
+    summaryWas = sig;
+    $('#summary').replaceChildren(...[...parts.map(([label, v]) => item(label, v)),
+      warn ? h('button', { id: 'attnbtn', class: 'warn', title: 'Show what needs attention', 'aria-haspopup': 'true', 'aria-expanded': String(!$('#attn').hidden),
+        onclick: () => toggleAttention($('#attn').hidden) }, h('b', {}, String(warn)), warn === 1 ? ' needs attention' : ' need attention') : null].filter(Boolean));
+  }
+  renderAttention();
   const age = Math.max(0, Math.round(Date.now() / 1000 - S.generated));
   $('#sources').replaceChildren(...S.sources.map((s) => h('span', { class: 'src', title: s.ok ? `${s.type} · ${s.ms} ms` : s.error, style: s.ok === false ? 'color:var(--red)' : '' },
     dot(s.ok ? 'ok' : s.ok === null ? '' : 'bad'), s.name + (s.stale ? ' (stale)' : ''))), h('span', {}, S.generated ? `· ${age}s ago` : ''));
@@ -643,6 +678,7 @@ $('#wltype').addEventListener('change', renderWorkloads);
 $('#wlstatus').addEventListener('change', renderWorkloads);
 $('#wlcolbtn').addEventListener('click', () => toggleWlMenu($('#wlcols').hidden));
 window.addEventListener('pointerdown', (e) => { if (!$('#wlcols').hidden && !e.target.closest('#wlcolwrap')) toggleWlMenu(false); });
+window.addEventListener('pointerdown', (e) => { if (!$('#attn').hidden && !e.target.closest('#attn, #attnbtn')) toggleAttention(false); });
 const setTheme = (t) => { document.documentElement.dataset.theme = t; store('theme', t); };
 setTheme(store('theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 $('#theme').addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
@@ -674,7 +710,8 @@ vp.addEventListener('wheel', (e) => {
 }, { passive: false });
 window.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
-  if (!$('#wlcols').hidden) toggleWlMenu(false);
+  if (!$('#attn').hidden) toggleAttention(false);
+  else if (!$('#wlcols').hidden) toggleWlMenu(false);
   else if (ui.selected) select(null);
 });
 
