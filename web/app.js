@@ -476,6 +476,14 @@ const wlWidth = (c) => Math.max(WL_MIN, wlPrefs.w[c.id] || c.w);
 const wlVisible = () => WLCOLS.filter((c) => c.id === 'name' || !wlPrefs.hidden.includes(c.id));
 let wlDrag = null;   // a column being resized
 
+// Hosts folded shut on the Workloads page, remembered in this browser.
+const wlClosed = new Set((() => { try { return JSON.parse(store('wlclosed') || '[]'); } catch (e) { return []; } })());
+const saveWlClosed = () => store('wlclosed', JSON.stringify([...wlClosed]));
+let wlKeys = [];   // the hosts in the table right now
+function foldAll(shut) {
+  for (const k of wlKeys) shut ? wlClosed.add(k) : wlClosed.delete(k);
+  saveWlClosed(); renderWorkloads();
+}
 function renderWorkloads() {
   if (wlDrag) return;   // a refresh must not replace the header under the pointer
   const q = ui.q.trim().toLowerCase(), type = $('#wltype').value, status = $('#wlstatus').value;
@@ -483,6 +491,7 @@ function renderWorkloads() {
   const lead = Math.max(1, cols.findIndex((c) => c.host) < 0 ? cols.length : cols.findIndex((c) => c.host));
   const body = [];
   let shown = 0, total = 0;
+  wlKeys = [];
   for (const n of S.nodes) for (const p of n.platforms) {
     total += p.workloads.length;
     const ws = p.workloads.filter((w) => (type === 'all' || w.type === type) && (status === 'all' || statusClass(w.status) === status)
@@ -490,14 +499,20 @@ function renderWorkloads() {
       .sort((a, b) => (statusClass(a.status) === 'off') - (statusClass(b.status) === 'off') || a.name.localeCompare(b.name));
     if (!ws.length) continue;
     shown += ws.length;
-    const st = p.stats || {};
-    body.push(h('tr', { class: 'host' },
-      h('td', { colspan: lead }, h('span', { class: `pf p-${p.platform}` }, h('i'), PLATFORM[p.platform] || p.platform), ' ',
-        h('button', { class: 'lnk', style: 'font-weight:600', onclick: () => select(n.id, true) }, n.name), h('span', { class: 'sm' }, n.ip || '')),
+    const st = p.stats || {}, key = `${n.id}|${p.name}`, shut = wlClosed.has(key) && !q;   // a search opens everything it finds
+    wlKeys.push(key);
+    const flip = () => { wlClosed.has(key) ? wlClosed.delete(key) : wlClosed.add(key); saveWlClosed(); renderWorkloads(); };
+    body.push(h('tr', { class: 'host' + (shut ? ' shut' : '') },
+      h('td', { colspan: lead }, h('button', { class: 'fold', 'aria-expanded': String(!shut), title: shut ? 'Show its guests' : 'Hide its guests', onclick: flip }, shut ? '▸' : '▾'),
+        h('span', { class: `pf p-${p.platform}` }, h('i'), PLATFORM[p.platform] || p.platform), ' ',
+        h('button', { class: 'lnk', style: 'font-weight:600', onclick: () => select(n.id, true) }, n.name), h('span', { class: 'sm' }, n.ip || ''),
+        h('span', { class: 'sm' }, `${ws.filter((w) => w.status === 'running').length} of ${ws.length} running`)),
       ...cols.slice(lead).map((c) => h('td', {}, c.host ? c.host(st) : ''))));
-    for (const w of ws) body.push(h('tr', {}, ...cols.map((c) => h('td', { title: (c.tip && c.tip(w)) || null }, ...[].concat(c.cell(w))))));
+    if (!shut) for (const w of ws) body.push(h('tr', {}, ...cols.map((c) => h('td', { title: (c.tip && c.tip(w)) || null }, ...[].concat(c.cell(w))))));
   }
   $('#wlcount').textContent = `${shown} of ${total}`;
+  $('#wlfold').hidden = wlKeys.length < 2;
+  $('#wlfold').textContent = wlKeys.every((k) => wlClosed.has(k)) ? 'Expand all' : 'Collapse all';
   if (!body.length) {
     return $('#wltable').replaceChildren(h('div', { class: 'empty' }, total ? 'Nothing matches these filters.' : 'No hypervisors or container hosts configured yet.'));
   }
@@ -1188,6 +1203,7 @@ $('#devlink').addEventListener('change', renderDevices);
 $('#devreset').addEventListener('click', () => { devOrder = []; devPrefs.hidden = []; devPrefs.w = {}; store('devcols', '[]'); saveDevPrefs(); renderDevices(); });
 $('#devcolbtn').addEventListener('click', () => toggleDevMenu($('#devcols').hidden));
 $('#devcsv').addEventListener('click', exportDevices);
+$('#wlfold').addEventListener('click', () => foldAll(!wlKeys.every((k) => wlClosed.has(k))));
 $('#devq').addEventListener('input', renderDevices);
 $('#wlcolbtn').addEventListener('click', () => toggleWlMenu($('#wlcols').hidden));
 window.addEventListener('pointerdown', (e) => { if (!$('#wlcols').hidden && !e.target.closest('#wlcolwrap')) toggleWlMenu(false); });

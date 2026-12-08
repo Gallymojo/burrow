@@ -265,3 +265,4 @@ table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
 @keyframes focuspulse { from { box-shadow: 0 0 0 4px var(--blue), 0 0 0 30px color-mix(in srgb, var(--blue) 0%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .node.focus .ico { animation: none; } }
 .port.picked { outline: 2px solid var(--text); outline-offset: 1px; }
+.fold { width: 22px; height: 22px; margin: -2px 4px -2px -4px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text); cursor: pointer; font-size: 17px; line-height: 1; vertical-align: -1px; } .fold:hover { background: var(--line); color: var(--text); }
