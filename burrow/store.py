@@ -4,6 +4,8 @@ import hmac
 import json
 import os
 import secrets
+import shutil
+import time
 
 SECRET_KEYS = ("password", "api_key", "token_secret")
 
@@ -20,6 +22,7 @@ class Store:
 
     def save(self):
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        self._keep_previous()
         tmp = self.path + ".tmp"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             json.dump(self.data, f, indent=1)
@@ -67,6 +70,57 @@ class Store:
     def set_password(self, password):
         salt = secrets.token_hex(16)
         self.data["admin"] = {"salt": salt, "hash": self._hash(password, salt)}
+
+    # ----- the settings as they were before a change, so a mistake can be undone -----
+    KEEP, APART = 10, 600
+
+    @property
+    def backups(self):
+        return os.path.join(os.path.dirname(self.path) or ".", "backups")
+
+    def list_backups(self):
+        try:
+            return sorted(f for f in os.listdir(self.backups) if f.startswith("burrow-") and f.endswith(".json"))
+        except OSError:
+            return []
+
+    def _keep_previous(self):
+        """Copies the file about to be replaced into backups/, at most one per ten minutes, newest ten kept."""
+        try:
+            if not os.path.exists(self.path):
+                return
+            names = self.list_backups()
+            if names and time.time() - os.path.getmtime(os.path.join(self.backups, names[-1])) < self.APART:
+                return
+            os.makedirs(self.backups, exist_ok=True)
+            target = os.path.join(self.backups, time.strftime("burrow-%Y%m%d-%H%M%S.json"))
+            shutil.copyfile(self.path, target)
+            os.chmod(target, 0o600)
+            for old in self.list_backups()[:-self.KEEP]:
+                os.remove(os.path.join(self.backups, old))
+        except OSError:
+            pass
+
+    def read_backup(self, name):
+        if name not in self.list_backups():
+            return None
+        try:
+            with open(os.path.join(self.backups, name)) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    # ----- a second password that can look but not change anything -----
+    def set_viewer(self, password):
+        if not password:
+            self.data.pop("viewer", None)
+            return
+        salt = secrets.token_hex(16)
+        self.data["viewer"] = {"salt": salt, "hash": self._hash(password, salt)}
+
+    def check_viewer(self, password):
+        v = self.data.get("viewer")
+        return bool(v) and hmac.compare_digest(self._hash(password, v["salt"]), v["hash"])
 
     def check_password(self, password):
         admin = self.data.get("admin")

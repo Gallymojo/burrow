@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 import httpx
 
@@ -16,6 +17,7 @@ class Portainer:
         )
         self.sem = asyncio.Semaphore(8)
         self.prev = {}  # (endpoint id, container id) -> (cpu total, system total) from the last poll
+        self.disk = {}  # endpoint id -> {"at", "used", "free", "task"}: Docker's disk use, measured now and then
 
     async def _get(self, path):
         r = await self.client.get(f"{self.url}/api{path}")
@@ -67,7 +69,38 @@ class Portainer:
             await asyncio.gather(*(self._stats(ep["Id"], w) for w in running))
             live = {w["id"] for w in host["workloads"]}
             self.prev = {k: v for k, v in self.prev.items() if k[0] != ep["Id"] or k[1] in live}
+            host["stats"]["cpu"] = round(sum(w.get("cpu") or 0 for w in running), 1) if any("cpu" in w for w in running) else None
+            host["stats"]["mem_used"] = sum(w.get("mem_used") or 0 for w in running)
+        try:
+            info = await self._get(f"/endpoints/{ep['Id']}/docker/info")
+            host["stats"].update(cpus=info.get("NCPU"), mem_max=info.get("MemTotal"), version=info.get("ServerVersion"))
+        except (httpx.HTTPError, ValueError):
+            pass
+        d = self.disk.setdefault(ep["Id"], {"at": 0})
+        if time.time() - d["at"] > 900 and not d.get("task"):
+            d["task"] = asyncio.create_task(self._disk(ep["Id"]))   # can take a while: never holds up the poll
+        if d.get("used") is not None:
+            host["stats"].update(docker_disk=d["used"], docker_free=d["free"])
         return host
+
+    async def _disk(self, endpoint_id):
+        """How much disk Docker's images, volumes, containers and build cache take, and how much of it nothing uses."""
+        d = self.disk[endpoint_id]
+        try:
+            r = await self.client.get(f"{self.url}/api/endpoints/{endpoint_id}/docker/system/df", timeout=120)
+            r.raise_for_status()
+            df = r.json()
+            images, volumes = df.get("Images") or [], df.get("Volumes") or []
+            cache, containers = df.get("BuildCache") or [], df.get("Containers") or []
+            vol = lambda v: max(0, (v.get("UsageData") or {}).get("Size") or 0)
+            d["used"] = ((df.get("LayersSize") or 0) + sum(vol(v) for v in volumes)
+                         + sum(c.get("SizeRw") or 0 for c in containers) + sum(b.get("Size") or 0 for b in cache))
+            d["free"] = (sum(max(0, (i.get("Size") or 0) - max(0, i.get("SharedSize") or 0)) for i in images if not i.get("Containers"))
+                         + sum(vol(v) for v in volumes if (v.get("UsageData") or {}).get("RefCount") == 0)
+                         + sum(b.get("Size") or 0 for b in cache if not b.get("InUse")))
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
+        d.update(at=time.time(), task=None)
 
     async def _stats(self, endpoint_id, w):
         """CPU and memory for one container.

@@ -14,7 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Image name (lowercase)
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "BUILT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -25,3 +27,7 @@ jobs:
           context: .
           push: true
           tags: ${{ env.IMAGE }}:latest
+          build-args: |
+            BURROW_VERSION=${{ github.sha }}
+            BURROW_BUILT=${{ env.BUILT }}
+            BURROW_REPO=${{ github.repository }}

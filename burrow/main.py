@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import config, demo, discover, model, schema
 from .history import History, sentence
+from .webcheck import WebCheck
 from .collectors import TYPES
 from .store import SECRET_KEYS, Store
 
@@ -22,10 +23,26 @@ state = {"generated": 0, "demo": False, "sources": [], "nodes": [], "events": []
 store = Store()
 history = History()
 notify_state = {"error": None, "sent": 0}
+webcheck = WebCheck()
 LIMITS = {"cpu": 90, "mem": 92, "disk": 90}     # percent at which a host counts as running hot
 WAIT = 2                                        # minutes something must stay down before a message goes out
 DOWN = {"offline": "online", "source_down": "source_up", "workload_down": "workload_up"}
 waiting, told = {}, set()                       # event id -> (due, event); ids we have sent a "down" for
+
+
+def rename(nodes):
+    """Puts the names given in Burrow over the ones the sources report."""
+    names = store.data.get("names") or {}
+    if not names:
+        return
+    by = {n["id"]: n for n in nodes}
+    for n in nodes:
+        if names.get(n["id"]):
+            n["own_name"], n["name"] = n.get("own_name") or n.get("name"), names[n["id"]]
+    for n in nodes:
+        host = by.get((n.get("hosted_on") or {}).get("node_id"))
+        if host and host.get("own_name"):
+            n["hosted_on"] = {**n["hosted_on"], "host": host["name"]}
 
 
 def limits():
@@ -165,6 +182,10 @@ class Poller:
             hosts += [{**h, "workloads": [dict(w) for w in h["workloads"]]} for h in data["hosts"]]
         built = model.build(nodes, hosts, store.data.get("links"), pins, leases)
         sources = [{"id": s, **statuses[s]} for s in order]
+        rename(built)
+        if store.data.get("webcheck", True):
+            webcheck.annotate(built)
+            asyncio.create_task(webcheck.run(built))
         fresh = history.observe(built, sources)
         state.update(generated=time.time(), demo=False, sources=sources, nodes=built, events=history.events[-60:],
                      storage_ok=store.persistence()[0], limits=limits(), muted=store.data.get("muted") or [])
@@ -199,7 +220,7 @@ poller = Poller()
 async def notify(events, url=None):
     """Posts what changed to the webhook from Settings (Home Assistant, ntfy, anything that takes JSON)."""
     url = url or store.data.get("webhook")
-    wanted = store.data.get("notify") or ["offline", "online", "source_down", "source_up", "new", "workload_down", "workload_up"]
+    wanted = store.data.get("notify") or ["offline", "online", "source_down", "source_up", "new", "workload_down", "workload_up", "wan_ip"]
     events = [e for e in events if e["kind"] in wanted or e["kind"] == "test"]
     if not url or not events:
         return None
@@ -267,7 +288,10 @@ def _digest(token):
 def load_sessions():
     try:
         with open(SESSIONS) as f:
-            sessions.update({k: v for k, v in json.load(f).items() if v > time.time()})
+            for k, v in json.load(f).items():
+                v = v if isinstance(v, list) else [v, "admin"]
+                if v[0] > time.time():
+                    sessions[k] = v
     except (OSError, ValueError, AttributeError):
         pass
 
@@ -276,7 +300,7 @@ def save_sessions():
     try:
         tmp = SESSIONS + ".tmp"
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump({k: v for k, v in sessions.items() if v > time.time()}, f)
+            json.dump({k: v for k, v in sessions.items() if v[0] > time.time()}, f)
         os.replace(tmp, SESSIONS)
     except OSError:
         pass
@@ -284,12 +308,18 @@ def save_sessions():
 
 def locked(request):
     """The whole site asks for the password, unless that is switched off or no password exists yet."""
-    return bool(store.data.get("admin")) and store.data.get("private", True) and not is_authed(request)
+    return bool(store.data.get("admin")) and store.data.get("private", True) and not role(request)
 failures = []   # times of recent wrong passwords
 
 
+def role(request):
+    """'admin', 'viewer' (may look, may not change anything) or None."""
+    s = sessions.get(_digest(request.cookies.get(COOKIE)))
+    return s[1] if s and s[0] > time.time() else None
+
+
 def is_authed(request):
-    return sessions.get(_digest(request.cookies.get(COOKIE)), 0) > time.time()
+    return role(request) == "admin"
 
 
 def require_admin(request):
@@ -297,9 +327,9 @@ def require_admin(request):
         raise HTTPException(401, "Sign in first.")
 
 
-def start_session(response):
+def start_session(response, who="admin"):
     token = secrets.token_urlsafe(32)
-    sessions[_digest(token)] = time.time() + SESSION_DAYS * 86400
+    sessions[_digest(token)] = [time.time() + SESSION_DAYS * 86400, who]
     save_sessions()
     response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict")
 
@@ -313,7 +343,8 @@ def save_or_fail():
 
 @app.get("/api/auth")
 async def auth_status(request: Request):
-    return {"configured": bool(store.data.get("admin")), "authed": is_authed(request), "private": store.data.get("private", True)}
+    return {"configured": bool(store.data.get("admin")), "authed": is_authed(request), "role": role(request),
+            "private": store.data.get("private", True)}
 
 
 @app.post("/api/auth/setup")
@@ -335,10 +366,12 @@ async def auth_login(response: Response, body: dict = Body(...)):
     failures[:] = [t for t in failures if now - t < 300]
     if len(failures) >= 5:
         raise HTTPException(429, "Too many wrong passwords. Wait five minutes.")
-    if not store.check_password(str(body.get("password") or "")):
+    password = str(body.get("password") or "")
+    who = "admin" if store.check_password(password) else "viewer" if store.check_viewer(password) else None
+    if not who:
         failures.append(now)
         raise HTTPException(401, "Wrong password.")
-    start_session(response)
+    start_session(response, who)
     return {"ok": True}
 
 
@@ -423,6 +456,7 @@ async def list_sources(request: Request):
             "interval": store.data.get("interval", 30), "storage": {"ok": ok, "why": why},
             "webhook": store.data.get("webhook") or "", "notify_error": notify_state["error"],
             "notify_after": store.data.get("notify_after", WAIT), "limits": limits(),
+            "viewer": bool(store.data.get("viewer")), "webcheck": store.data.get("webcheck", True), "backups": backup_list(),
             "private": store.data.get("private", True)}
 
 
@@ -437,6 +471,19 @@ async def save_settings(request: Request, body: dict = Body(...)):
         notify_state["error"] = None
     if "private" in body:
         store.data["private"] = bool(body["private"])
+    if "webcheck" in body:
+        store.data["webcheck"] = bool(body["webcheck"])
+    if "viewer_password" in body:
+        password = str(body.get("viewer_password") or "")
+        if password and len(password) < 8:
+            raise HTTPException(400, "Use at least 8 characters.")
+        if password and store.check_password(password):
+            raise HTTPException(400, "That is the admin password. The view-only one must be different.")
+        store.set_viewer(password)
+        if not password:                      # taking the password away signs its users out
+            for k in [k for k, v in sessions.items() if v[1] == "viewer"]:
+                del sessions[k]
+            save_sessions()
     try:
         if "notify_after" in body:
             store.data["notify_after"] = min(120, max(0, round(float(body["notify_after"]), 1)))
@@ -482,6 +529,96 @@ async def backup(request: Request):
                     headers={"Content-Disposition": f'attachment; filename="burrow-backup-{time.strftime("%Y%m%d")}.json"'})
 
 
+def backup_list():
+    out = []
+    for name in reversed(store.list_backups()):
+        try:
+            when = time.mktime(time.strptime(name, "burrow-%Y%m%d-%H%M%S.json"))
+        except ValueError:
+            continue
+        out.append({"name": name, "t": int(when)})
+    return out
+
+
+RESTORED = ("sources", "interval", "links", "dismissed", "webhook", "notify", "notify_after", "limits", "muted", "private", "names", "webcheck")
+
+
+@app.post("/api/backups/restore")
+async def restore_kept(request: Request, body: dict = Body(...)):
+    """Goes back to one of the copies Burrow keeps by itself. Passwords stay as they are now."""
+    require_admin(request)
+    old = store.read_backup(str(body.get("name") or ""))
+    if not isinstance(old, dict) or not isinstance(old.get("sources"), list):
+        raise HTTPException(404, "That copy can no longer be read.")
+    for k in RESTORED:
+        if k in old:
+            store.data[k] = old[k]
+        elif k not in ("sources", "interval", "links"):
+            store.data.pop(k, None)
+    save_or_fail()
+    await poller.reload()
+    return {"ok": True, "sources": len(old["sources"])}
+
+
+@app.post("/api/name")
+async def set_name(request: Request, body: dict = Body(...)):
+    """Your own name for a device, shown instead of the one its source reports."""
+    require_admin(request)
+    ident, name = str(body.get("id") or ""), str(body.get("name") or "").strip()[:80]
+    names = dict(store.data.get("names") or {})
+    node = next((n for n in state["nodes"] if n["id"] == ident), None)
+    if not node:
+        raise HTTPException(404, "That device is no longer on the map.")
+    original = node.get("own_name") or node["name"]
+    if name and name != original:
+        names[ident] = name
+        node["own_name"], node["name"] = original, name
+    else:
+        names.pop(ident, None)
+        node["name"], name = original, original
+        node.pop("own_name", None)
+    store.data["names"] = names
+    save_or_fail()
+    return {"ok": True, "name": name}
+
+
+@app.get("/api/history")
+async def get_history(request: Request, id: str = ""):
+    """Latency and loss for a router's gateways over the last week, as five-minute averages."""
+    if locked(request):
+        raise HTTPException(401, "Sign in first.")
+    return {"series": history.series_for(id)}
+
+
+latest = {"at": 0, "data": None}
+
+
+@app.get("/api/version")
+async def version(request: Request):
+    """Which build is running, and whether GitHub has a newer one."""
+    require_admin(request)
+    running, repo = os.environ.get("BURROW_VERSION") or "", os.environ.get("BURROW_REPO") or ""
+    out = {"running": running[:7], "built": os.environ.get("BURROW_BUILT") or None, "newer": None}
+    if not running or not repo:
+        return out
+    if time.time() - latest["at"] > 3600:
+        latest["at"] = time.time()
+        try:
+            async with httpx.AsyncClient(timeout=8) as client:
+                r = await client.get(f"https://api.github.com/repos/{repo}/commits/main",
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "burrow"})
+                r.raise_for_status()
+                c = r.json()
+            latest["data"] = {"sha": c["sha"], "when": c["commit"]["committer"]["date"],
+                              "what": (c["commit"]["message"] or "").splitlines()[0][:120]}
+        except Exception:
+            latest["data"] = None
+    d = latest["data"]
+    if d:
+        out.update(newer=d["sha"] != running, latest=d["sha"][:7], latest_when=d["when"], latest_what=d["what"])
+    return out
+
+
 @app.post("/api/restore")
 async def restore(request: Request, body: dict = Body(...)):
     require_admin(request)
@@ -489,7 +626,7 @@ async def restore(request: Request, body: dict = Body(...)):
     if not isinstance(sources, list) or not all(isinstance(s, dict) and s.get("type") in TYPES and s.get("id") for s in sources):
         raise HTTPException(400, "That is not a Burrow backup file.")
     keep_admin = store.data.get("admin")
-    store.data.update({k: v for k, v in body.items() if k in ("sources", "interval", "links", "dismissed", "webhook", "notify", "notify_after", "limits", "muted", "private")})
+    store.data.update({k: v for k, v in body.items() if k in RESTORED})
     store.data["admin"] = body.get("admin") if isinstance(body.get("admin"), dict) else keep_admin
     store.data["imported"] = True
     save_or_fail()

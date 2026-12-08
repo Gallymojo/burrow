@@ -57,6 +57,8 @@ def build(nodes, hosts, links=None, pins=None, leases=None):
     lease_of = {norm_mac(l.get("mac")): l for l in leases or [] if l.get("mac")}
     for n in nodes:
         l = lease_of.get(norm_mac(n.get("mac")))
+        if l and l.get("kind"):
+            n["meta"] = {**(n.get("meta") or {}), "address": l["kind"]}
         if l and not n.get("manual"):
             if not n.get("ip") and l.get("ip"):
                 n["ip"] = l["ip"]

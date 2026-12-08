@@ -8,6 +8,9 @@ MAX_EVENTS = 500
 SETTLE = 300          # after the very first start nothing counts as "new" for this long
 NEW_FOR = 86400       # a device is marked new for a day
 SAVE_EVERY = 60
+WEEK = 7 * 86400
+BUCKET = 300         # gateway latency and loss are kept as five-minute averages
+KEEP_SERIES = 8 * 86400
 BULK = 10           # more first-time devices than this at once is a new source, not new devices
 
 
@@ -18,6 +21,8 @@ class History:
         self.devices = {}    # node id -> {"name", "ip", "first", "online", "since"}
         self.sources = {}    # source id -> {"name", "down": bool, "fails": int}
         self.workloads = {}  # "node id|host name|workload name" -> {"running", "seen", "stopped"}
+        self.series = {}     # "node id|gateway" -> [[time, ms, loss %], ...]
+        self.acc = {}        # the five minutes being collected: key -> [start, sum ms, max loss, samples]
         self.events = []
         self.saved = 0
         self.dirty = False
@@ -29,6 +34,7 @@ class History:
             self.created, self.devices = d.get("created", self.created), d.get("devices", {})
             self.sources, self.events = d.get("sources", {}), d.get("events", [])
             self.workloads = d.get("workloads", {})
+            self.series = d.get("series", {})
         except (OSError, ValueError):
             pass
 
@@ -40,7 +46,7 @@ class History:
             tmp = self.path + ".tmp"
             with open(tmp, "w") as f:
                 json.dump({"created": self.created, "devices": self.devices, "sources": self.sources,
-                           "workloads": self.workloads, "events": self.events}, f)
+                           "workloads": self.workloads, "series": self.series, "events": self.events}, f)
             os.replace(tmp, self.path)
             self.saved, self.dirty = time.time(), False
         except OSError:
@@ -71,11 +77,16 @@ class History:
                     arrivals.append((n, d))
             elif d["online"] != online:
                 d.update(online=online, since=int(now))
+                d["changes"] = [c for c in d.get("changes", []) if c[0] > now - 30 * 86400][-60:] + [[int(now), online]]
                 self._event(out, now, "online" if online else "offline", n["id"], n.get("name"), n.get("ip"))
             if (d.get("name"), d.get("ip")) != (n.get("name"), n.get("ip")):
                 d.update(name=n.get("name"), ip=n.get("ip"))
                 self.dirty = True
             n["first_seen"], n["since"] = d["first"], d["since"]
+            n["track"] = {"from": int(max(d["first"], now - WEEK)), "changes": [c for c in d.get("changes", []) if c[0] > now - WEEK]}
+            pf = (n.get("meta") or {}).get("pf")
+            if pf:
+                self._router(n, d, pf, out, now)
             n["new"] = d["first"] > self.created + SETTLE and now - d["first"] < NEW_FOR
         if len(arrivals) > BULK:   # a source was just added: its devices are not news
             for n, d in arrivals:
@@ -101,6 +112,35 @@ class History:
                     self._event(out, now, "source_down", s["id"], s["name"], detail=s.get("error"))
         self.save()
         return out
+
+    def _router(self, n, d, pf, out, now):
+        wan = pf.get("wan_ip")
+        if wan and d.get("wan") and d["wan"] != wan:
+            self._event(out, now, "wan_ip", n["id"], n.get("name"), None, f"{d['wan']} → {wan}")
+        if wan and d.get("wan") != wan:
+            d["wan"] = wan
+            self.dirty = True
+        for g in pf.get("gateways") or []:
+            key = f"{n['id']}|{g.get('name')}"
+            up = (g.get("status") or "online") == "online"
+            ms, loss = (g.get("delay") if up else None), (g.get("loss") if up and g.get("loss") is not None else (0 if up else 100))
+            a = self.acc.get(key)
+            if a and now - a[0] >= BUCKET:
+                pts = self.series.setdefault(key, [])
+                pts.append([int(a[0]), round(a[1] / a[3], 1) if a[3] else None, round(a[2], 1)])
+                while pts and pts[0][0] < now - KEEP_SERIES:
+                    pts.pop(0)
+                self.dirty = True
+                a = None
+            if a is None:
+                a = self.acc[key] = [now, 0.0, 0.0, 0]
+            if ms is not None:
+                a[1] += ms
+                a[3] += 1
+            a[2] = max(a[2], loss)
+
+    def series_for(self, node_id):
+        return {k.split("|", 1)[1]: v for k, v in self.series.items() if k.split("|", 1)[0] == node_id}
 
     def _workloads(self, nodes, out, now):
         """Notes when a guest or container that Burrow has seen running stops. One that was never
@@ -149,5 +189,7 @@ WORDS = {"offline": "went offline", "online": "is back online", "new": "is new o
 def sentence(e):
     if e["kind"] in ("workload_down", "workload_up"):
         return f"{e.get('detail')} {'stopped' if e['kind'] == 'workload_down' else 'running again'} on {e.get('name')}"
+    if e["kind"] == "wan_ip":
+        return f"{e.get('name')}: the public address changed, {e.get('detail')}"
     who = e.get("name") or e.get("ip") or e.get("id")
     return f"{who} {WORDS.get(e['kind'], e['kind'])}" + (f" ({e['ip']})" if e.get("ip") and e.get("name") else "")

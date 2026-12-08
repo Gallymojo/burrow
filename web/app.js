@@ -71,6 +71,24 @@ function fmtAgo(t) {
 }
 const fmtWhen = (t) => (t ? new Date(t * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 const pct = (used, max) => (max ? (100 * (used || 0)) / max : null);
+// How much of the last week a device was online, from the on/off changes Burrow recorded: { pct, parts: [[from, to, online]] }
+function availability(n) {
+  const t = n.track, now = Date.now() / 1000;
+  if (!t || now - t.from < 3600) return null;
+  const parts = [];
+  let at = t.from, on = t.changes.length ? !t.changes[0][1] : !!n.online;
+  for (const [when, online] of t.changes) { if (when > at) parts.push([at, when, on]); at = Math.max(at, when); on = online; }
+  parts.push([at, now, on]);
+  const up = parts.reduce((sum, [a, b, o]) => sum + (o ? b - a : 0), 0);
+  return { pct: (100 * up) / (now - t.from), parts, from: t.from, to: now };
+}
+const fmtPct = (v) => (v >= 99.95 ? '100%' : v.toFixed(v >= 99 ? 2 : 1) + '%');
+async function renameNode(n) {
+  const name = prompt(`Name for this device in Burrow.\nLeave empty to go back to "${n.own_name || n.name}".`, n.name);
+  if (name == null) return;
+  try { await api('POST', 'api/name', { id: n.id, name }); await refresh(); }
+  catch (e) { alert(/sign in/i.test(e.message) ? 'Sign in under Settings first, then rename it here.' : e.message); }
+}
 // A guest is named by its hypervisor, the same machine on the map by the network controller. Say both.
 function alias(w) {
   const n = w.node_id && byId.get(w.node_id);
@@ -274,10 +292,57 @@ function platformBlock(p) {
       p.url ? h('a', { href: p.url, target: '_blank', rel: 'noopener' }, 'Open ↗') : null),
     st.cpu != null || memPct(st) != null ? h('div', { class: 'hoststats' },
       h('div', {}, h('span', {}, `CPU${st.cpus ? ` · ${st.cpus} cores` : ''}`), bar(st.cpu)),
-      h('div', {}, h('span', {}, 'Memory'), bar(memPct(st), memLabel(st))),
+      h('div', {}, h('span', {}, p.platform === 'docker' ? 'Memory used by containers' : 'Memory'), bar(memPct(st), memLabel(st))),
       st.disk_max ? h('div', {}, h('span', {}, 'Disk'), bar(pct(st.disk_used, st.disk_max), `${fmtBytes(st.disk_used || 0)} / ${fmtBytes(st.disk_max)}`)) : null) : null,
+    st.docker_disk != null ? h('div', { class: 'sm', style: 'margin:0 0 8px' }, `Docker uses ${fmtBytes(st.docker_disk)} of disk` + (st.docker_free > 2 ** 30 ? ` · about ${fmtBytes(st.docker_free)} of that is unused (old images, volumes, build cache)` : '')) : null,
     st.error ? h('div', { class: 'note' }, 'No containers listed: ' + st.error) : null,
     p.workloads.length ? h('div', { class: 'rows' }, rows) : h('div', { class: 'sm' }, 'Nothing running here.'));
+}
+function svg(tag, attrs, ...kids) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, v);
+  el.append(...kids.flat().filter(Boolean));
+  return el;
+}
+// A strip for the last week: green while the device was online, red while it was not.
+function timeline(a) {
+  const W = 420, span = a.to - a.from;
+  return h('div', { class: 'tline', title: 'Online (green) and offline (red) over the last 7 days' },
+    svg('svg', { viewBox: `0 0 ${W} 10`, preserveAspectRatio: 'none' }, a.parts.map(([from, to, on]) =>
+      svg('rect', { x: ((from - a.from) / span) * W, y: 0, width: Math.max(1.5, ((to - from) / span) * W), height: 10, class: on ? 'on' : 'off' }))),
+    h('div', { class: 'sm ends' }, h('span', {}, fmtWhen(a.from)), h('span', {}, 'now')));
+}
+// Latency (line) and packet loss (red bars) for one gateway, from the five-minute averages the server keeps.
+const hist = {};   // node id -> { at, series }
+function gatewayChart(name, pts, hours) {
+  const to = Date.now() / 1000, from = to - hours * 3600, W = 420, H = 70;
+  const rows = pts.filter((p) => p[0] >= from);
+  if (rows.length < 2) return h('div', { class: 'sm' }, `${name}: not enough history yet. Burrow adds a point every five minutes.`);
+  const ms = rows.map((p) => p[1]).filter((v) => v != null), top = Math.max(20, ...ms) * 1.15;
+  const x = (t) => ((t - from) / (to - from)) * W, y = (v) => H - (v / top) * H;
+  let d = '', pen = false;
+  for (const [t, v] of rows) { if (v == null) { pen = false; continue; } d += `${pen ? 'L' : 'M'}${x(t).toFixed(1)},${y(v).toFixed(1)}`; pen = true; }
+  const lossy = rows.filter((p) => p[2] > 0), avg = ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : null;
+  return h('div', { class: 'chart' },
+    h('div', { class: 'sm', style: 'margin:0' }, h('b', {}, name), ` · ${avg != null ? `average ${Math.round(avg)} ms, worst ${Math.round(Math.max(...ms))} ms` : 'no answer'} · `,
+      lossy.length ? h('span', { class: 'lossy' }, `packet loss in ${lossy.length} of ${rows.length} five-minute periods`) : 'no packet loss'),
+    svg('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none' },
+      lossy.map((p) => svg('rect', { x: x(p[0]), y: H - Math.max(4, (p[2] / 100) * H), width: Math.max(1.5, (300 / (to - from)) * W), height: Math.max(4, (p[2] / 100) * H), class: 'loss' })),
+      svg('path', { d, class: 'ms' })),
+    h('div', { class: 'sm ends' }, h('span', {}, fmtWhen(from)), h('span', {}, `top of chart ${Math.round(top)} ms`), h('span', {}, 'now')));
+}
+function gatewayCharts(n) {
+  const c = hist[n.id];
+  if (!c || Date.now() - c.at > 300000) {
+    hist[n.id] = { at: Date.now(), series: c ? c.series : null };
+    fetch('api/history?id=' + encodeURIComponent(n.id)).then((r) => r.json()).then((j) => { hist[n.id].series = j.series || {}; if (ui.selected === n.id) renderPanel(); }).catch(() => {});
+  }
+  const series = hist[n.id].series;
+  if (!series) return null;
+  const hours = store('histrange') === '168' ? 168 : 24;
+  return h('div', { class: 'rows' }, h('div', { class: 'stack', style: 'display:flex;gap:10px;align-items:center' }, 'Internet connection',
+    h('span', { style: 'flex:1' }), [[24, '24 hours'], [168, '7 days']].map(([v, label]) => h('button', { class: 'lnk' + (v === hours ? ' on' : ''), onclick: () => { store('histrange', String(v)); renderPanel(); } }, label))),
+    Object.keys(series).length ? Object.entries(series).map(([name, pts]) => gatewayChart(name, pts, hours)) : h('div', { class: 'sm' }, 'No history yet. Burrow adds a point every five minutes.'));
 }
 function routerBlock(n) {
   const pf = n.meta.pf, gwOk = (g) => (g.status || 'online') === 'online';
@@ -290,6 +355,11 @@ function routerBlock(n) {
       pf.disk != null ? h('div', {}, h('span', {}, 'Disk'), bar(pf.disk)) : null) : null,
     pf.gateways.length ? h('div', { class: 'rows' }, h('div', { class: 'stack' }, 'Gateways'), pf.gateways.map((g) => h('div', { class: 'row' }, dot(gwOk(g) ? 'ok' : 'bad'),
       h('div', { class: 'grow' }, h('div', { class: 'nm' }, g.name), h('div', { class: 'sm' }, [g.status || 'online', g.delay != null ? Math.round(g.delay) + ' ms' : null, g.loss != null ? g.loss + '% loss' : null, g.monitor ? 'checks ' + g.monitor : null].filter(Boolean).join(' · ')))))) : null,
+    gatewayCharts(n),
+    (pf.pools || []).length ? h('div', { class: 'rows' }, h('div', { class: 'stack' }, `Addresses handed out${pf.fixed ? ` · ${pf.fixed} more are fixed` : ''}`), pf.pools.map((p) => h('div', { class: 'row pool' }, dot(p.used / p.size >= 0.9 ? 'warn' : 'ok'),
+      h('div', { class: 'grow' }, h('div', { class: 'nm' }, p.name), h('div', { class: 'sm' }, `${p.from} to ${p.to}`)), h('div', { class: 'wide' }, bar((100 * p.used) / p.size, `${p.used} of ${p.size} in use`))))) : null,
+    (pf.vpn || []).length ? h('div', { class: 'rows' }, h('div', { class: 'stack' }, 'VPN'), pf.vpn.map((v) => h('div', { class: 'row' }, dot(v.up ? 'ok' : ''),
+      h('div', { class: 'grow' }, h('div', { class: 'nm' }, v.name || v.kind), h('div', { class: 'sm' }, [v.kind, v.detail].filter(Boolean).join(' · ')))))) : null,
     pf.interfaces.length ? h('div', { class: 'rows' }, h('div', { class: 'stack' }, 'Interfaces'), pf.interfaces.map((i) => h('div', { class: 'row' }, dot(/^(up|associated)$/.test(i.status || '') ? 'ok' : ''),
       h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.name), h('div', { class: 'sm' }, [i.ip, i.status, i.media].filter(Boolean).join(' · ')))))) : null);
 }
@@ -302,10 +372,11 @@ function renderPanel() {
   const uplink = up ? [up.name, l.port ? `port ${l.port}` : null, l.ssid].filter(Boolean).join(' · ') : null;
   const kind = n.platforms.length && !n.hosted_on ? n.platforms.map((p) => PLATFORM[p.platform] || p.platform).join(' + ') + ' host' : n.hosted_on ? `${TYPE[n.hosted_on.type] || 'Guest'} on ${n.hosted_on.host}` : ({ gateway: 'Router', modem: 'Modem', switch: 'Switch', ap: 'Access point', group: '' })[n.kind] ?? (l.type === 'wireless' ? 'Wireless client' : 'Wired client');
   const kidsCount = S.nodes.filter((c) => c.parent === n.id).length;
-  const scroll = panel.scrollTop;
+  const scroll = panel.scrollTop, avail = n.kind === 'group' ? null : availability(n);
   panel.replaceChildren(...[
     h('button', { class: 'ghost close', onclick: () => select(null) }, '✕'),
-    h('h2', {}, n.name),
+    h('h2', {}, n.name, n.kind === 'group' ? null : h('button', { class: 'lnk rename', title: 'Give this device your own name', onclick: () => renameNode(n) }, 'Rename')),
+    n.own_name ? h('div', { class: 'sm', style: 'margin:0' }, `Reported as “${n.own_name}”`) : null,
     h('div', { class: 'kicker' }, dot(n.online ? 'ok' : 'bad'), n.online ? 'Online' : 'Offline', kind ? ' · ' + kind : '', n.model ? ' · ' + n.model : ''),
     n.kind === 'group' ? h('div', { class: 'sm' }, 'Hosts that answered an API but could not be matched to a device on the network map. Check the IP in the source config.') :
     h('div', { class: 'facts' },
@@ -313,8 +384,12 @@ function renderPanel() {
       fact('Link', l.type === 'wireless' ? [l.signal != null ? l.signal + ' dBm' : null, l.band].filter(Boolean).join(' · ') : l.speed ? (l.speed >= 1000 ? l.speed / 1000 + ' GbE' : l.speed + ' Mb') : null),
       fact('Uptime', fmtUptime(n.meta && n.meta.uptime) || (n.meta && n.meta.uptime_text)), fact('Connected', isInfra(n) && kidsCount ? kidsCount + ' devices' : null),
       fact('Network', n.meta && n.meta.network), fact('Placed', n.meta && n.meta.matched_by), fact('Firmware', n.meta && n.meta.version),
-      fact(n.online ? 'Online for' : 'Offline for', fmtAgo(n.since)), fact('First seen', fmtWhen(n.first_seen))),
+      fact(n.online ? 'Online for' : 'Offline for', fmtAgo(n.since)), fact('First seen', fmtWhen(n.first_seen)),
+      fact('Address', ({ fixed: 'Fixed (reserved on the router)', dhcp: 'Handed out by the router, can change' })[n.meta && n.meta.address]),
+      fact('Online, last 7 days', avail ? fmtPct(avail.pct) : null)),
+    avail && avail.parts.length > 1 ? timeline(avail) : null,
     n.url ? h('div', { style: 'margin-top:10px' }, h('a', { href: n.url, target: '_blank', rel: 'noopener' }, 'Open web UI ↗')) : null,
+    n.web ? h('div', { style: 'margin-top:10px' }, h('a', { href: n.web.url, target: '_blank', rel: 'noopener' }, `Open its web page${n.web.kind ? ` (${n.web.kind})` : ''} ↗`), n.web.title && n.web.title !== n.web.kind ? h('span', { class: 'sm', style: 'margin-left:8px' }, n.web.title) : null) : null,
     n.hosted_on ? h('div', { class: 'note' }, `Runs as ${TYPE[n.hosted_on.type] || 'guest'} “${n.hosted_on.workload}” on `,
       h('button', { class: 'lnk', onclick: () => select(n.hosted_on.node_id, true) }, n.hosted_on.host), ` (${PLATFORM[n.hosted_on.platform] || n.hosted_on.platform}).`) : null,
     n.meta && n.meta.pf ? routerBlock(n) : null,
@@ -445,6 +520,10 @@ const DEVCOLS = [
   { id: 'mac', label: 'MAC address', w: 150, num: true, key: (n) => n.mac || null, cell: (n) => n.mac || '' },
   { id: 'uptime', label: 'Uptime', w: 90, key: (n) => (n.meta || {}).uptime ?? null, cell: (n) => fmtUptime((n.meta || {}).uptime) },
   { id: 'since', label: 'On / off for', w: 150, key: (n) => (n.since ? -n.since : null), cell: (n) => (n.since ? `${n.online ? 'online' : 'offline'} ${fmtAgo(n.since)}` : '') },
+  { id: 'avail', label: 'Online, 7 days', w: 120, num: true, key: (n) => { const a = availability(n); return a ? a.pct : null; }, cell: (n) => { const a = availability(n); return a ? fmtPct(a.pct) : ''; } },
+  { id: 'addr', label: 'Address type', w: 110, key: (n) => (n.meta || {}).address || null, cell: (n) => ({ fixed: 'Fixed', dhcp: 'DHCP' })[(n.meta || {}).address] || '' },
+  { id: 'web', label: 'Web page', w: 130, key: (n) => (n.web ? (n.web.kind || 'page').toLowerCase() : n.url ? 'web ui' : null), text: (n) => (n.web ? n.web.url : n.url || ''),
+    cell: (n) => { const u = n.web ? n.web.url : n.url; return u ? h('a', { href: u, target: '_blank', rel: 'noopener', onclick: (e) => e.stopPropagation() }, (n.web && n.web.kind) || 'Open', ' ↗') : ''; } },
   { id: 'first', label: 'First seen', w: 140, key: (n) => n.first_seen ?? null, cell: (n) => fmtWhen(n.first_seen) },
 ];
 const devSort = (() => { const [id, dir] = (store('devsort') || 'ip:asc').split(':'); return { id: DEVCOLS.some((c) => c.id === id) ? id : 'ip', desc: dir === 'desc' }; })();
@@ -470,7 +549,7 @@ function devRows() {
   // every word typed must be found somewhere; a MAC matches however it is written (aa:bb, aa-bb, aabb)
   const words = (ui.q + ' ' + $('#devq').value).toLowerCase().split(/\s+/).filter(Boolean);
   const bare = (t) => t.replace(/[^0-9a-f]/g, '');
-  const hit = (n) => { const hay = [n.name, n.ip, n.mac, n.model, (n.meta || {}).network, devConnection(n), devType(n)].filter(Boolean).join(' ').toLowerCase(), mac = bare(n.mac || '');
+  const hit = (n) => { const hay = [n.name, n.own_name, n.web && n.web.kind, n.web && n.web.title, n.ip, n.mac, n.model, (n.meta || {}).network, devConnection(n), devType(n)].filter(Boolean).join(' ').toLowerCase(), mac = bare(n.mac || '');
     return words.every((w) => hay.includes(w) || (/^[0-9a-f:.\-]{4,}$/.test(w) && bare(w).length >= 4 && mac.includes(bare(w)))); };
   const all = S.nodes.filter((n) => n.kind !== 'group');
   const col = DEVCOLS.find((c) => c.id === devSort.id);
@@ -575,6 +654,8 @@ function findIssues() {
         else if (g.loss >= 10) add('warn', `Gateway ${g.name} is losing packets`, `${n.name} · ${g.loss}% packet loss` + (g.delay != null ? ` · ${Math.round(g.delay)} ms` : ''),
           'A poor line or a struggling modem. Watch whether it clears.', { node: n.id });
       }
+      for (const p of pf.pools || []) if (p.size && p.used / p.size >= 0.9) add('warn', `${p.name} is nearly out of addresses`, `${p.used} of ${p.size} handed out (${p.from} to ${p.to})`,
+        'New devices will fail to join once it is full. Widen the range in pfSense under Services → DHCP Server.', { node: n.id, keys: [`pool:${n.id}:${p.name}`] });
       const full = [['CPU', pf.cpu, lim.cpu], ['memory', pf.mem, lim.mem], ['disk', pf.disk, lim.disk]].filter(([, v, lim]) => v != null && v >= lim);
       if (full.length) add('warn', `${n.name} is running hot`, 'pfSense: ' + full.map(([k, v]) => `${k} at ${Math.round(v)}%`).join(', '), 'Open it to see what is using it. The limits are in Settings.', { node: n.id, keys: ['hot:' + n.id] });
     }
@@ -585,6 +666,8 @@ function findIssues() {
       const full = [['CPU', st.cpu, lim.cpu], ['memory', memPct(st), lim.mem], ['disk', pct(st.disk_used, st.disk_max), lim.disk]].filter(([, v, lim]) => v != null && v >= lim);
       if (full.length) add('warn', `${n.name} is running hot`, `${name} host: ` + full.map(([k, v]) => `${k} at ${Math.round(v)}%`).join(', '),
         'Open it to see which guests use the most. The limits are in Settings.', { node: n.id, keys: ['hot:' + n.id] });
+      if (st.docker_free >= 10 * 2 ** 30) add('info', `${fmtBytes(st.docker_free)} of disk could be freed on ${n.name}`, `Docker uses ${fmtBytes(st.docker_disk)}; that much of it belongs to images, volumes and build cache nothing uses.`,
+        'In Portainer, remove unused images and volumes.', { node: n.id });
       // Guests and containers Burrow saw running that have since stopped; ones already muted are left out of the card.
       const gone = p.workloads.filter((w) => w.stopped_at && w.status !== 'running').map((w) => ({ w, key: `stopped:${n.id}:${p.name}:${w.name}` }));
       for (const part of [gone.filter((g) => !muted.has(g.key)), gone.filter((g) => muted.has(g.key))]) {
@@ -612,6 +695,10 @@ function findIssues() {
     if (n.new) add('info', `${n.name} is new on the network`, [n.ip, n.mac, n.model, 'first seen ' + fmtWhen(n.first_seen)].filter(Boolean).join(' · '),
       'Nothing to do if you recognise it.', { node: n.id });
   }
+  const named = new Map();
+  for (const n of S.nodes) if (n.kind !== 'group' && n.name && n.name !== '?') { const k = n.name.trim().toLowerCase(); named.set(k, [...(named.get(k) || []), n]); }
+  for (const [k, list] of named) if (list.length > 1) add('warn', `${list.length} devices are both called ${list[0].name}`, list.map((n) => n.ip || n.mac || n.id).join(' and '),
+    'Open one on the map and press Rename to tell them apart.', { node: list[0].id, keys: ['dupname:' + k] });
   const rank = { bad: 0, warn: 1, info: 2 };
   for (const i of out) i.muted = !!(i.keys && i.keys.length && i.keys.every((k) => muted.has(k)));
   return out.sort((a, b) => rank[a.sev] - rank[b.sev]);
@@ -645,7 +732,8 @@ function renderIssues() {
     h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Recent changes')),
     h('div', { class: 'card' }, events.length
       ? events.map((e) => h('div', { class: 'event' }, dot(['offline', 'source_down', 'workload_down'].includes(e.kind) ? 'bad' : 'ok'),
-        h('span', { class: 'when' }, fmtWhen(e.t)), /^workload_/.test(e.kind) ? h('span', {}, h('b', {}, e.detail), ` ${e.kind === 'workload_down' ? 'stopped' : 'running again'} on ${e.name}`)
+        h('span', { class: 'when' }, fmtWhen(e.t)), e.kind === 'wan_ip' ? h('span', {}, h('b', {}, e.name), ` public address changed: ${e.detail}`)
+          : /^workload_/.test(e.kind) ? h('span', {}, h('b', {}, e.detail), ` ${e.kind === 'workload_down' ? 'stopped' : 'running again'} on ${e.name}`)
           : h('span', {}, h('b', {}, e.name || e.ip || e.id), ' ' + (EVENT[e.kind] || e.kind) + (e.ip && e.name ? ` (${e.ip})` : ''))))
       : h('div', { class: 'sm' }, 'Nothing has changed since Burrow started keeping track.'))].flat(3).filter(Boolean));
 }
@@ -736,7 +824,7 @@ async function openSettings() {
   st.mode = 'list'; st.error = null;
   try {
     st.auth = await api('GET', 'api/auth');
-    if (st.auth.authed) st.data = await api('GET', 'api/sources');
+    if (st.auth.authed) { st.data = await api('GET', 'api/sources'); api('GET', 'api/version').then((v) => { st.version = v; if (ui.view === 'settings' && st.mode === 'list' && !typing()) renderSettings(); }).catch(() => {}); }
   } catch (e) { st.error = e.message; }
   renderSettings();
   if (st.auth && st.auth.authed) pollScan();   // a search that is running, or the last one's result
@@ -792,7 +880,7 @@ function sourceList() {
       h('button', { class: 'ghost', onclick: async () => { await api('POST', 'api/auth/logout').catch(() => {}); await openSettings(); refresh(); } }, 'Sign out')),
     cards.length ? cards : h('div', { class: 'card empty' }, 'No sources yet, so the map is showing demo data. Add UniFi first: it draws the map. Then add the hosts you want to click into.'),
     cards.length ? finder() : null,
-    notifyCard(), limitsCard(), accessCard(), backupCard());
+    notifyCard(), limitsCard(), webCard(), accessCard(), backupCard(), versionCard());
 }
 function accessCard() {
   const on = st.data.private !== false;
@@ -803,7 +891,41 @@ function accessCard() {
       renderSettings();
     } }), h('span', {}, 'Ask for the password before showing anything', h('div', { class: 'sm' }, on
       ? 'Nobody sees the map, devices or issues without signing in. A browser stays signed in for 30 days.'
-      : 'Anyone who can reach this address sees the map, devices and issues. Only Settings ask for the password.'))));
+      : 'Anyone who can reach this address sees the map, devices and issues. Only Settings ask for the password.'))),
+    h('label', { class: 'field', style: 'margin-top:14px' }, h('span', {}, `View-only password${st.data.viewer ? ' (one is set)' : ' (optional)'}`),
+      h('input', { type: 'password', autocomplete: 'new-password', placeholder: st.data.viewer ? 'Type a new one to replace it' : 'For a wall display or family: sees everything, changes nothing', value: st.viewpw || '', oninput: (e) => { st.viewpw = e.target.value; } })),
+    st.viewMsg ? h('div', { class: 'result ' + (st.viewMsg.ok ? 'good' : 'bad') }, st.viewMsg.message) : null,
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', onclick: () => saveViewer(st.viewpw || '') }, 'Save view-only password'),
+      st.data.viewer ? h('button', { class: 'ghost', onclick: () => saveViewer('', true) }, 'Remove it') : null));
+}
+async function saveViewer(password, remove) {
+  if (!password && !remove) { st.viewMsg = { ok: false, message: 'Type a password first.' }; return renderSettings(); }
+  try {
+    await api('PUT', 'api/settings', { viewer_password: password });
+    st.data.viewer = !!password; st.viewpw = '';
+    st.viewMsg = { ok: true, message: password ? 'Saved. Anyone signing in with it can look but not change anything.' : 'Removed. Anyone signed in with it has been signed out.' };
+  } catch (e) { st.viewMsg = { ok: false, message: e.message }; }
+  renderSettings();
+}
+function versionCard() {
+  const v = st.version;
+  if (!v || !v.running) return null;
+  const when = (iso) => (iso ? fmtWhen(Date.parse(iso) / 1000) : '');
+  return h('div', { class: 'card' }, h('h2', {}, 'Version'),
+    h('p', { class: 'sm' }, `Running build ${v.running}${v.built ? `, made ${when(v.built)}` : ''}.`),
+    v.newer == null ? h('p', { class: 'sm' }, 'Could not ask GitHub whether there is a newer one.')
+      : v.newer ? h('div', { class: 'result bad' }, `A newer build is on GitHub: “${v.latest_what}” (${when(v.latest_when)}). In Portainer, update the stack with “Re-pull image and redeploy” switched on. A build takes a few minutes to appear after a change.`)
+        : h('div', { class: 'result good' }, 'This is the newest build.'));
+}
+function webCard() {
+  const on = st.data.webcheck !== false;
+  return h('div', { class: 'card' }, h('h2', {}, 'Device web pages'),
+    h('label', { style: 'display:flex;gap:8px;align-items:flex-start;cursor:pointer' }, h('input', { type: 'checkbox', checked: on ? '' : null, onchange: async (e) => {
+      try { await api('PUT', 'api/settings', { webcheck: e.target.checked }); st.data.webcheck = e.target.checked; } catch (err) { alert(err.message); }
+      renderSettings();
+    } }), h('span', {}, 'Look for devices that have their own web page', h('div', { class: 'sm' },
+      'Burrow asks each online device for its front page a few times a day and links to it from the map and the Devices list. It recognises Shelly, Tasmota, ESPHome, WLED and a few others by name.'))));
 }
 function limitsCard() {
   if (!st.lim) st.lim = { ...(st.data.limits || { cpu: 90, mem: 92, disk: 90 }) };
@@ -849,7 +971,13 @@ function backupCard() {
   return h('div', { class: 'card' }, h('h2', {}, 'Backup'),
     h('p', { class: 'sm' }, 'The backup file holds every source and its saved login in readable form. Keep it somewhere private.'),
     h('div', { class: 'actions' }, h('a', { class: 'ghost btn', href: 'api/backup', download: '' }, 'Download backup'),
-      h('button', { class: 'ghost', onclick: () => pick.click() }, 'Restore from a backup…'), pick));
+      h('button', { class: 'ghost', onclick: () => pick.click() }, 'Restore from a backup…'), pick),
+    ...((st.data.backups || []).length ? [h('p', { class: 'sm', style: 'margin-top:14px' }, 'Burrow also keeps the settings as they were before each change (the last ten, at most one every ten minutes). Going back to one leaves the passwords as they are now.'),
+      ...st.data.backups.map((b) => h('div', { class: 'event' }, h('span', { class: 'when', style: 'width:150px' }, fmtWhen(b.t)), h('span', { style: 'flex:1' }, `as it was ${fmtAgo(b.t)} ago`),
+        h('button', { class: 'lnk', onclick: async () => {
+          if (!confirm(`Go back to the settings from ${fmtWhen(b.t)}?`)) return;
+          try { await api('POST', 'api/backups/restore', { name: b.name }); st.hook = null; st.lim = null; await openSettings(); refresh(); } catch (e) { alert(e.message); }
+        } }, 'Go back to this')))].flat() : []));
 }
 // Suggestions for sources: the server goes through the networks in the background and this draws how far it is.
 let scanTimer = null;

@@ -61,6 +61,18 @@ system may notice it as a port scan.
 Burrow remembers when each device was first seen and since when it has been on or off
 (`/data/history.json`). A device that appears later is marked new for a day.
 
+## More in the device panel
+
+- **Rename** gives a device your own name; two devices with the same name are flagged under Issues.
+- A strip shows when it was online and offline over the last week, with a percentage.
+- A router from the pfSense source shows a chart of latency and packet loss (24 hours or 7 days),
+  how full each DHCP range is, how many addresses are fixed, and its VPN tunnels. A change of
+  public address is logged.
+- A Docker host shows how much disk Docker uses and how much of that nothing uses.
+- **Device web pages**: Burrow asks each online device for its front page a few times a day and
+  links to it. Shelly, Tasmota, ESPHome and WLED are recognised by name. It can be switched off
+  in Settings.
+
 ## Notifications and backup
 
 In Settings, give a **webhook address** and Burrow posts a JSON message (`title`, `message`,
@@ -69,13 +81,17 @@ or a new device appears. A Home Assistant automation with a Webhook trigger can 
 phone. Something that goes down is only reported once it has stayed down for a few minutes
 (two by default); if it is back sooner, nothing is sent.
 
-**Download backup** saves every source with its login in one file; **Restore** loads it again. The
+Burrow keeps the settings as they were before each change (the last ten) in `/data/backups`;
+Settings lists them and can go back to one. **Download backup** saves every source with its login in one file; **Restore** loads it again. The
 file is readable, so keep it private. Settings shows a red warning when `/data` is not on a named
 volume, because then everything is lost each time the stack is updated.
 
 ## Notes
 
 - Burrow only reads. Give it read-only credentials.
+- A second, view-only password can be set for a wall display or family: it shows everything and
+  can change nothing.
+- Settings shows which build is running and whether GitHub has a newer one.
 - Once an admin password is set, the whole site asks for it (a browser stays signed in for 30 days).
   Settings has a switch to leave the map open and keep only Settings behind the password.
 - Settings and saved logins are in `/data/burrow.json` on the volume (readable by anyone with access
