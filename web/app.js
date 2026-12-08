@@ -786,7 +786,12 @@ function renderIssues() {
     real.length ? real.map(card) : h('div', { class: 'card empty' }, S.demo ? 'This is the demo network.' : 'Every device is online and every source is answering.'),
     info.length ? [h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Worth knowing')), info.map(card)] : null,
     quiet.length ? [h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Muted')), quiet.map(card)] : null,
-    h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Recent changes')),
+    h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Recent changes'), h('span', { class: 'grow' }),
+      events.length ? h('button', { class: 'ghost', onclick: async () => {
+        if (!confirm('Clear the list of recent changes?')) return;
+        try { await api('POST', 'api/events/clear'); S.events = []; render(); }
+        catch (e) { alert(/sign in/i.test(e.message) ? 'Sign in under Settings first, then clear it here.' : e.message); }
+      } }, 'Clear') : null),
     h('div', { class: 'card' }, events.length
       ? events.map((e) => h('div', { class: 'event' }, dot(['offline', 'source_down', 'workload_down'].includes(e.kind) ? 'bad' : 'ok'),
         h('span', { class: 'when' }, fmtWhen(e.t)), e.kind === 'wan_ip' ? h('span', {}, h('b', {}, e.name), ` public address changed: ${e.detail}`)

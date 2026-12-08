@@ -582,6 +582,17 @@ async def set_name(request: Request, body: dict = Body(...)):
     return {"ok": True, "name": name}
 
 
+@app.post("/api/events/clear")
+async def clear_events(request: Request):
+    """Empties the log of recent changes. What Burrow knows about each device stays."""
+    require_admin(request)
+    history.events.clear()
+    history.dirty = True
+    history.save(force=True)
+    state.update(events=[])
+    return {"ok": True}
+
+
 @app.get("/api/history")
 async def get_history(request: Request, id: str = ""):
     """Latency and loss for a router's gateways over the last week, as five-minute averages."""
