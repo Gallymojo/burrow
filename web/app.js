@@ -344,6 +344,41 @@ function gatewayCharts(n) {
     h('span', { style: 'flex:1' }), [[24, '24 hours'], [168, '7 days']].map(([v, label]) => h('button', { class: 'lnk' + (v === hours ? ' on' : ''), onclick: () => { store('histrange', String(v)); renderPanel(); } }, label))),
     Object.keys(series).length ? Object.entries(series).map(([name, pts]) => gatewayChart(name, pts, hours)) : h('div', { class: 'sm' }, 'No history yet. Burrow adds a point every five minutes.'));
 }
+const fmtW = (w) => (w == null ? '' : w >= 1000 ? (w / 1000).toFixed(2) + ' kW' : (w >= 100 ? Math.round(w) : w.toFixed(1)) + ' W');
+const fmtRate = (b) => (b == null ? '' : b * 8 >= 1e6 ? ((b * 8) / 1e6).toFixed(b * 8 >= 1e7 ? 0 : 1) + ' Mb/s' : b * 8 >= 1e3 ? Math.round((b * 8) / 1e3) + ' kb/s' : '0');
+const fmtSpeed = (m) => (m == null ? '' : m >= 1000 ? m / 1000 + ' GbE' : m + ' Mb');
+// What a Shelly, Tasmota or WLED says about itself.
+function smartBlock(n) {
+  const i = n.web.info, fact = (k, v) => (v == null || v === '' ? null : h('div', {}, h('span', {}, k), v));
+  return h('div', { class: 'plat' },
+    h('div', { class: 'plat-h' }, h('span', { class: 'pf p-smart' }, h('i'), n.web.kind), h('h3', {}, i.model || ''), h('span', { class: 'spacer', style: 'flex:1' }),
+      h('a', { href: n.web.url, target: '_blank', rel: 'noopener' }, 'Open ↗')),
+    i.locked ? h('div', { class: 'sm' }, 'It asks for a login, so Burrow cannot read its details.') : h('div', { class: 'facts' },
+      fact('Firmware', i.fw), fact('Switched', i.on == null ? null : i.on ? 'On' : 'Off'),
+      fact('Power now', i.power == null ? null : fmtW(i.power)), fact('Temperature', i.temp == null ? null : Math.round(i.temp) + ' °C'),
+      fact('Its own name', i.name && i.name !== n.name ? i.name : null)),
+    i.update ? h('div', { class: 'note' }, `Firmware ${i.update} is available. Open its web page to install it.`) : null);
+}
+// A switch drawn as its sockets, then a line for each one in use.
+function portsBlock(n) {
+  const ports = n.meta.ports, on = new Map();
+  for (const c of S.nodes) if (c.parent === n.id && c.link && c.link.type !== 'wireless' && c.link.port != null) on.set(c.link.port, [...(on.get(c.link.port) || []), c]);
+  const up = byId.get(n.parent), poe = ports.reduce((sum, p) => sum + (p.poe || 0), 0);
+  const who = (p) => (p.uplink && up ? [up] : on.get(p.idx) || []);
+  const cls = (p) => (p.off ? 'disabled' : !p.up ? 'down' : p.speed >= 1000 ? 'fast' : 'slow');
+  const tip = (p) => [`Port ${p.idx}`, p.name && p.name !== `Port ${p.idx}` ? p.name : null, p.off ? 'switched off' : p.up ? fmtSpeed(p.speed) : 'nothing connected',
+    p.poe ? `PoE ${p.poe.toFixed(1)} W` : null, who(p).map((c) => c.name).join(', ') || null].filter(Boolean).join(' · ');
+  const used = ports.filter((p) => p.up);
+  return h('div', { class: 'plat' },
+    h('div', { class: 'plat-h' }, h('h3', {}, 'Ports'), h('span', { class: 'count' }, `${used.length} of ${ports.length} in use` + (poe ? ` · PoE ${poe.toFixed(1)} W` : ''))),
+    h('div', { class: 'ports' }, ports.map((p) => h('button', { class: `port ${cls(p)}${p.sfp ? ' sfp' : ''}${p.uplink ? ' uplink' : ''}`, title: tip(p),
+      onclick: () => { const c = who(p)[0]; if (c) select(c.id, true); } }, String(p.idx), p.poe ? h('i', { title: 'Feeding power' }, '⚡') : null))),
+    h('div', { class: 'sm legend2' }, h('i', { class: 'port fast' }), '1 GbE or faster', h('i', { class: 'port slow' }), 'slower', h('i', { class: 'port down' }), 'empty', h('span', { style: 'margin-left:6px' }, '⚡ feeding power (PoE)')),
+    used.length ? h('div', { class: 'rows' }, used.map((p) => h('div', { class: 'row portrow' }, h('span', { class: 'pnum' }, String(p.idx)),
+      h('div', { class: 'grow' }, h('div', { class: 'nm' }, ...(who(p).length ? who(p).flatMap((c, k) => [k ? ', ' : null, h('button', { class: 'lnk', onclick: () => select(c.id, true) }, c.name)]).filter(Boolean) : [h('span', { class: 'sm', style: 'margin:0' }, 'something Burrow has no name for')]),
+        p.uplink ? h('span', { class: 'chip' }, 'uplink') : null),
+        h('div', { class: 'sm' }, [fmtSpeed(p.speed), p.poe ? `PoE ${p.poe.toFixed(1)} W` : null, p.rx != null || p.tx != null ? `↓ ${fmtRate(p.rx) || 0} ↑ ${fmtRate(p.tx) || 0}` : null].filter(Boolean).join(' · ')))))) : null);
+}
 function routerBlock(n) {
   const pf = n.meta.pf, gwOk = (g) => (g.status || 'online') === 'online';
   return h('div', { class: 'plat' },
@@ -389,10 +424,12 @@ function renderPanel() {
       fact('Online, last 7 days', avail ? fmtPct(avail.pct) : null)),
     avail && avail.parts.length > 1 ? timeline(avail) : null,
     n.url ? h('div', { style: 'margin-top:10px' }, h('a', { href: n.url, target: '_blank', rel: 'noopener' }, 'Open web UI ↗')) : null,
-    n.web ? h('div', { style: 'margin-top:10px' }, h('a', { href: n.web.url, target: '_blank', rel: 'noopener' }, `Open its web page${n.web.kind ? ` (${n.web.kind})` : ''} ↗`), n.web.title && n.web.title !== n.web.kind ? h('span', { class: 'sm', style: 'margin-left:8px' }, n.web.title) : null) : null,
+    n.web && !n.web.info ? h('div', { style: 'margin-top:10px' }, h('a', { href: n.web.url, target: '_blank', rel: 'noopener' }, `Open its web page${n.web.kind ? ` (${n.web.kind})` : ''} ↗`), n.web.title && n.web.title !== n.web.kind ? h('span', { class: 'sm', style: 'margin-left:8px' }, n.web.title) : null) : null,
     n.hosted_on ? h('div', { class: 'note' }, `Runs as ${TYPE[n.hosted_on.type] || 'guest'} “${n.hosted_on.workload}” on `,
       h('button', { class: 'lnk', onclick: () => select(n.hosted_on.node_id, true) }, n.hosted_on.host), ` (${PLATFORM[n.hosted_on.platform] || n.hosted_on.platform}).`) : null,
     n.meta && n.meta.pf ? routerBlock(n) : null,
+    n.meta && n.meta.ports ? portsBlock(n) : null,
+    n.web && n.web.info ? smartBlock(n) : null,
     n.platforms.map(platformBlock)].flat().filter(Boolean));
   panel.scrollTop = panel.dataset.for === n.id ? scroll : 0;
   panel.dataset.for = n.id;
@@ -524,6 +561,10 @@ const DEVCOLS = [
   { id: 'addr', label: 'Address type', w: 110, key: (n) => (n.meta || {}).address || null, cell: (n) => ({ fixed: 'Fixed', dhcp: 'DHCP' })[(n.meta || {}).address] || '' },
   { id: 'web', label: 'Web page', w: 130, key: (n) => (n.web ? (n.web.kind || 'page').toLowerCase() : n.url ? 'web ui' : null), text: (n) => (n.web ? n.web.url : n.url || ''),
     cell: (n) => { const u = n.web ? n.web.url : n.url; return u ? h('a', { href: u, target: '_blank', rel: 'noopener', onclick: (e) => e.stopPropagation() }, (n.web && n.web.kind) || 'Open', ' ↗') : ''; } },
+  { id: 'fw', label: 'Firmware', w: 130, key: (n) => ((n.web || {}).info || {}).fw || (n.meta || {}).version || null,
+    text: (n) => ((n.web || {}).info || {}).fw || (n.meta || {}).version || '',
+    cell: (n) => { const i = (n.web || {}).info || {}; return [i.fw || (n.meta || {}).version || '', i.update ? h('span', { class: 'chip new', title: `Firmware ${i.update} is available` }, 'update') : null]; } },
+  { id: 'power', label: 'Power', w: 90, num: true, key: (n) => ((n.web || {}).info || {}).power ?? null, cell: (n) => fmtW(((n.web || {}).info || {}).power) },
   { id: 'first', label: 'First seen', w: 140, key: (n) => n.first_seen ?? null, cell: (n) => fmtWhen(n.first_seen) },
 ];
 const devSort = (() => { const [id, dir] = (store('devsort') || 'ip:asc').split(':'); return { id: DEVCOLS.some((c) => c.id === id) ? id : 'ip', desc: dir === 'desc' }; })();
@@ -567,7 +608,8 @@ function renderDevices() {
   if (devDrag || devResize) return;   // a refresh must not replace the headings mid-drag
   const cols = devColumns(), { all, rows } = devRows();
   $('#devreset').hidden = !devOrder.length && !devPrefs.hidden.length && !Object.keys(devPrefs.w).length;
-  $('#devcount').textContent = `${rows.length} of ${all.length}`;
+  const watts = rows.map((n) => ((n.web || {}).info || {}).power).filter((v) => v != null);
+  $('#devcount').textContent = `${rows.length} of ${all.length}` + (watts.length && !devPrefs.hidden.includes('power') ? ` · ${fmtW(watts.reduce((a, b) => a + b, 0))} measured by ${watts.length}` : '');
   if (!rows.length) return $('#devtable').replaceChildren(h('div', { class: 'empty' }, all.length ? 'Nothing matches these filters.' : 'No devices yet.'));
   const side = (e, th) => e.clientX > th.getBoundingClientRect().left + th.offsetWidth / 2;   // dropped on the right half: goes after
   const mark = (th, cls) => { th.classList.remove('drop-before', 'drop-after'); if (cls) th.classList.add(cls); };
@@ -694,6 +736,12 @@ function findIssues() {
     }
     if (n.new) add('info', `${n.name} is new on the network`, [n.ip, n.mac, n.model, 'first seen ' + fmtWhen(n.first_seen)].filter(Boolean).join(' · '),
       'Nothing to do if you recognise it.', { node: n.id });
+  }
+  const stale = S.nodes.filter((n) => n.web && n.web.info && n.web.info.update);
+  for (const kind of new Set(stale.map((n) => n.web.kind))) {
+    const list = stale.filter((n) => n.web.kind === kind);
+    add('info', `${list.length} ${kind} ${list.length === 1 ? 'device has' : 'devices have'} a firmware update waiting`, list.map((n) => `${n.name} (${n.web.info.fw} → ${n.web.info.update})`).join(', '),
+      'Open each one\'s web page to install it. The Devices list can be sorted by Firmware.', { node: list[0].id });
   }
   const named = new Map();
   for (const n of S.nodes) if (n.kind !== 'group' && n.name && n.name !== '?') { const k = n.name.trim().toLowerCase(); named.set(k, [...(named.get(k) || []), n]); }

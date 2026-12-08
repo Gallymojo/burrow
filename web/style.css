@@ -250,3 +250,14 @@ table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
   .row.pool { grid-template-columns: 10px minmax(0, 1fr); } .row.pool .wide { grid-column: 2; }
   .card.narrow { margin: 16px auto; }
 }
+/* ---------- switch ports, smart devices ---------- */
+.p-smart { --c: #7c5cff; }
+.ports { display: grid; grid-template-columns: repeat(auto-fill, 30px); gap: 5px; margin: 4px 0 6px; }
+.port { position: relative; width: 30px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 5px 5px 3px 3px; background: var(--surface2); color: var(--muted); font: 600 10.5px/24px inherit; text-align: center; cursor: pointer; }
+.port.fast { background: color-mix(in srgb, var(--green) 28%, var(--surface)); border-color: var(--green); color: var(--text); }
+.port.slow { background: color-mix(in srgb, var(--amber) 30%, var(--surface)); border-color: var(--amber); color: var(--text); }
+.port.disabled { opacity: .45; text-decoration: line-through; } .port.sfp { border-radius: 2px; } .port.uplink { box-shadow: 0 0 0 2px var(--blue); }
+.port i { position: absolute; top: -7px; right: -4px; font-size: 10px; font-style: normal; line-height: 1; }
+.legend2 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 8px; } .legend2 .port { width: 14px; height: 11px; cursor: default; margin-left: 6px; } .legend2 .port:first-child { margin-left: 0; }
+.row.portrow { grid-template-columns: 22px minmax(0, 1fr); } .pnum { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); text-align: right; }
+.portrow .chip { margin-left: 6px; }

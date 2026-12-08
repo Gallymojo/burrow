@@ -76,6 +76,10 @@ Burrow remembers when each device was first seen and since when it has been on o
 - A router from the pfSense source shows a chart of latency and packet loss (24 hours or 7 days),
   how full each DHCP range is, how many addresses are fixed, and its VPN tunnels. A change of
   public address is logged.
+- A UniFi switch is drawn as its sockets (speed, PoE, what is plugged into each), with a line per
+  port in use showing traffic. Click a socket to jump to the device on it.
+- A Shelly, Tasmota or WLED shows its firmware, whether an update is waiting, the power it measures
+  and whether it is switched on. Devices has Firmware and Power columns.
 - A Docker host shows how much disk Docker uses and how much of that nothing uses.
 - **Device web pages**: Burrow asks each online device for its front page a few times a day and
   links to it. Shelly, Tasmota, ESPHome and WLED are recognised by name. It can be switched off

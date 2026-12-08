@@ -60,6 +60,7 @@ class UniFi:
                 "meta": {
                     "version": d.get("version"), "uptime": d.get("uptime"), "clients": d.get("num_sta"),
                     "cpu": _num(stats.get("cpu")), "mem": _num(stats.get("mem")),
+                    "ports": _ports(d.get("port_table")),
                 },
             })
         for c in clients:
@@ -78,6 +79,22 @@ class UniFi:
                 "meta": {"uptime": c.get("uptime"), "network": c.get("network")},
             })
         return {"nodes": nodes, "hosts": []}
+
+
+def _ports(table):
+    """The sockets on a switch: which are up, at what speed, how much power they feed, how busy they are."""
+    out = []
+    for p in table or []:
+        if p.get("port_idx") is None:
+            continue
+        out.append({
+            "idx": p["port_idx"], "name": p.get("name"), "up": bool(p.get("up")), "off": p.get("enable") is False,
+            "speed": p.get("speed") if p.get("up") else None, "uplink": bool(p.get("is_uplink")),
+            "sfp": (p.get("media") or "").upper().startswith("SFP"),
+            "poe": _num(p.get("poe_power")) if p.get("poe_enable") else None, "can_poe": bool(p.get("port_poe")),
+            "rx": _num(p.get("rx_bytes-r")), "tx": _num(p.get("tx_bytes-r")),
+        })
+    return sorted(out, key=lambda p: p["idx"]) or None
 
 
 def _num(v):
