@@ -1,0 +1,364 @@
+import asyncio
+import logging
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import Body, FastAPI, HTTPException, Request, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import config, demo, model, schema
+from .collectors import TYPES
+from .store import SECRET_KEYS, Store
+
+log = logging.getLogger("burrow")
+state = {"generated": 0, "demo": False, "sources": [], "nodes": []}
+store = Store()
+TIMEOUT = 25
+
+
+# ---------------------------------------------------------------- collecting
+
+def explain(e):
+    """An exception from a collector, in words a person can act on."""
+    if isinstance(e, asyncio.TimeoutError):
+        return f"No answer within {TIMEOUT}s. Check the address, and that Burrow's container can reach it."
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        if code in (401, 403):
+            return f"Reached it, but the sign-in was rejected ({code}). Check the username, password or token."
+        if code == 404:
+            return "Reached a web server there, but not the API (404). Check the address and port."
+        return f"It answered with an error ({code})."
+    if isinstance(e, httpx.TimeoutException):
+        return "No answer (timed out). Check the address, and that Burrow's container can reach it."
+    if isinstance(e, httpx.ConnectError):
+        return f"Could not connect ({e}). Check the address and port, and http vs https."
+    if isinstance(e, KeyError):
+        return f"Missing setting: {e.args[0]}"
+    return (f"{type(e).__name__}: {e}".rstrip(": ") or "failed")[:300]
+
+
+def to_cfg(src):
+    """Stored source -> the dict a collector takes."""
+    cfg = {k: v for k, v in src.items() if v not in ("", None) and k not in ("id", "auth")}
+    if isinstance(cfg.get("unifi_os"), str):
+        cfg["unifi_os"] = cfg["unifi_os"] == "true"
+    if "port" in cfg:
+        cfg["port"] = int(cfg["port"])
+    return cfg
+
+
+async def run_once(collector):
+    started = time.time()
+    status = {"type": collector.type, "ok": True, "error": None}
+    data = None
+    try:
+        data = await asyncio.wait_for(collector.collect(), TIMEOUT)
+    except Exception as e:  # one broken source must not take the map down
+        status.update(ok=False, error=explain(e))
+    status["ms"] = int((time.time() - started) * 1000)
+    return data, status
+
+
+async def close(collector):
+    client = getattr(collector, "client", None)
+    if client is not None:
+        await client.aclose()
+
+
+class Poller:
+    """Every source polls on its own, so a slow or dead one never holds up the others."""
+
+    def __init__(self):
+        self.tasks, self.collectors, self.last = [], [], {}
+
+    async def reload(self):
+        for t in self.tasks:
+            t.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        for c in self.collectors:
+            await close(c)
+        self.tasks, self.collectors = [], []
+        sources = store.data["sources"]
+        self.last = {k: v for k, v in self.last.items() if k in {s["id"] for s in sources}}
+        if not sources:
+            self.tasks = [asyncio.create_task(self._demo())]
+            return
+
+        order, statuses, devices, names = [], {}, {}, set()
+        for i, src in enumerate(sources):
+            name = src.get("name") or src.get("type") or f"source {i + 1}"
+            if name in names:
+                name = f"{name} {i + 1}"
+            names.add(name)
+            sid = src["id"]
+            order.append(sid)
+            devices[sid] = src.get("device")
+            try:
+                collector = TYPES[src["type"]](to_cfg(src))
+            except Exception as e:
+                statuses[sid] = {"name": name, "type": src.get("type"), "ok": False, "error": explain(e), "ms": 0}
+                continue
+            self.collectors.append(collector)
+            statuses[sid] = {"name": name, "type": collector.type, "ok": None, "error": "waiting for first answer", "ms": 0}
+            self.tasks.append(asyncio.create_task(self._loop(sid, name, collector, statuses, order, devices)))
+        self._rebuild(order, statuses, devices)
+
+    def _rebuild(self, order, statuses, devices):
+        nodes, hosts, pins = [], [], {}
+        for sid in order:
+            data = self.last.get(sid) or {"nodes": [], "hosts": []}
+            device = devices.get(sid)
+            for h in data["hosts"]:
+                pin = device.get(h["name"]) if isinstance(device, dict) else device
+                if pin:
+                    pins[h["name"]] = pin
+            nodes += [dict(n) for n in data["nodes"]]
+            hosts += [{**h, "workloads": [dict(w) for w in h["workloads"]]} for h in data["hosts"]]
+        state.update(generated=time.time(), demo=False, sources=[{"id": s, **statuses[s]} for s in order],
+                     nodes=model.build(nodes, hosts, store.data.get("links"), pins))
+
+    async def _loop(self, sid, name, collector, statuses, order, devices):
+        while True:
+            data, status = await run_once(collector)
+            if not status["ok"]:
+                log.warning("%s failed: %s", name, status["error"])
+            if data is not None:
+                self.last[sid] = data
+            elif sid in self.last:
+                status["stale"] = True
+            statuses[sid] = {"name": name, **status}
+            self._rebuild(order, statuses, devices)
+            await asyncio.sleep(store.data.get("interval", 30))
+
+    async def _demo(self):
+        while True:
+            data = demo.collect()
+            state.update(generated=time.time(), demo=True, nodes=model.build(data["nodes"], data["hosts"]),
+                         sources=[{"name": "demo data", "type": "demo", "ok": True, "error": None, "ms": 0}])
+            await asyncio.sleep(10)
+
+
+poller = Poller()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    store.load()
+    if not store.data.get("imported"):
+        cfg = config.load()  # sources from a YAML config are taken over once, then managed in Settings
+        if cfg:
+            store.import_config(cfg)
+            try:
+                store.save()
+            except OSError as e:
+                log.warning("could not save settings to %s: %s", store.path, e)
+    await poller.reload()
+    yield
+    for t in poller.tasks:
+        t.cancel()
+
+
+app = FastAPI(title="burrow", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.middleware("http")
+async def no_stale_pages(request, call_next):
+    # Browsers must re-check the page and scripts after an update instead of mixing old and new files.
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
+@app.get("/api/state")
+async def get_state():
+    return state
+
+
+# ---------------------------------------------------------------- admin sign-in
+
+COOKIE = "burrow_session"
+SESSION_DAYS = 30
+sessions = {}   # token -> expiry (in memory: a restart signs everyone out)
+failures = []   # times of recent wrong passwords
+
+
+def is_authed(request):
+    return sessions.get(request.cookies.get(COOKIE) or "", 0) > time.time()
+
+
+def require_admin(request):
+    if not is_authed(request):
+        raise HTTPException(401, "Sign in first.")
+
+
+def start_session(response):
+    token = secrets.token_urlsafe(32)
+    sessions[token] = time.time() + SESSION_DAYS * 86400
+    response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict")
+
+
+def save_or_fail():
+    try:
+        store.save()
+    except OSError as e:
+        raise HTTPException(500, f"Could not write settings to {store.path} ({e}). Is the /data volume mounted?")
+
+
+@app.get("/api/auth")
+async def auth_status(request: Request):
+    return {"configured": bool(store.data.get("admin")), "authed": is_authed(request)}
+
+
+@app.post("/api/auth/setup")
+async def auth_setup(response: Response, body: dict = Body(...)):
+    if store.data.get("admin"):
+        raise HTTPException(409, "An admin password is already set.")
+    password = str(body.get("password") or "")
+    if len(password) < 8:
+        raise HTTPException(400, "Use at least 8 characters.")
+    store.set_password(password)
+    save_or_fail()
+    start_session(response)
+    return {"ok": True}
+
+
+@app.post("/api/auth/login")
+async def auth_login(response: Response, body: dict = Body(...)):
+    now = time.time()
+    failures[:] = [t for t in failures if now - t < 300]
+    if len(failures) >= 5:
+        raise HTTPException(429, "Too many wrong passwords. Wait five minutes.")
+    if not store.check_password(str(body.get("password") or "")):
+        failures.append(now)
+        raise HTTPException(401, "Wrong password.")
+    start_session(response)
+    return {"ok": True}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    sessions.pop(request.cookies.get(COOKIE) or "", None)
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- sources
+
+def public(src):
+    """A stored source as the browser may see it: secrets are never sent back."""
+    out = {k: ("" if k in SECRET_KEYS else v) for k, v in src.items() if not isinstance(v, (dict, list))}
+    out["_has"] = [k for k in SECRET_KEYS if src.get(k)]
+    if src.get("type") == "unifi":
+        out["auth"] = "api_key" if src.get("api_key") else "password"
+        if isinstance(src.get("unifi_os"), bool):
+            out["unifi_os"] = "true" if src["unifi_os"] else "false"
+    return out
+
+
+def merged(body, existing=None):
+    """Form values -> a source to store. Blank secrets keep the stored value."""
+    kind = (existing or body).get("type")
+    spec = schema.TYPES.get(kind)
+    if not spec:
+        raise HTTPException(400, "Unknown source type.")
+    values = body.get("values") or {}
+    src = dict(existing or {"type": kind})
+    shown = lambda f: all(str(values.get(k, "")) == v for k, v in f.get("show_if", {}).items())
+    for f in spec["fields"]:
+        key = f["key"]
+        if not shown(f):
+            src.pop(key, None)       # e.g. switching UniFi from API key to password drops the key
+            continue
+        value = values.get(key, "")
+        value = value.strip() if isinstance(value, str) else value
+        if key in SECRET_KEYS and value == "":
+            value = src.get(key, "")
+        if f.get("required") and value in ("", None):
+            raise HTTPException(400, f"{f['label']} is needed.")
+        src[key] = value
+    for key in ("url",):
+        if src.get(key):
+            src[key] = (src[key] if "://" in src[key] else "https://" + src[key]).rstrip("/")
+    if src.get("host"):
+        src["host"] = src["host"].split("://")[-1].strip("/")
+    if src.get("port") and not str(src["port"]).isdigit():
+        raise HTTPException(400, "Port must be a number.")
+    return src
+
+
+def summarize(data):
+    parts = []
+    devices = [n for n in data["nodes"] if n["kind"] != "client"]
+    if data["nodes"]:
+        parts.append(f"{len(devices)} network devices and {len(data['nodes']) - len(devices)} clients")
+    for h in data["hosts"]:
+        running = sum(1 for w in h["workloads"] if w["status"] == "running")
+        note = f" ({h['stats']['error']})" if h.get("stats", {}).get("error") else ""
+        parts.append(f"{h['name']}: {running} of {len(h['workloads'])} running{note}")
+    return "; ".join(parts) or "Connected, but it reported nothing."
+
+
+@app.get("/api/sources")
+async def list_sources(request: Request):
+    require_admin(request)
+    return {"types": schema.TYPES, "sources": [public(s) for s in store.data["sources"]],
+            "interval": store.data.get("interval", 30)}
+
+
+@app.post("/api/sources/test")
+async def test_source(request: Request, body: dict = Body(...)):
+    require_admin(request)
+    src = merged(body, store.get(body.get("id")) if body.get("id") else None)
+    try:
+        collector = TYPES[src["type"]](to_cfg(src))
+    except Exception as e:
+        return {"ok": False, "message": explain(e)}
+    try:
+        data, status = await run_once(collector)
+    finally:
+        await close(collector)
+    return {"ok": status["ok"], "message": summarize(data) if status["ok"] else status["error"]}
+
+
+@app.post("/api/sources")
+async def add_source(request: Request, body: dict = Body(...)):
+    require_admin(request)
+    src = merged(body)
+    src["id"] = secrets.token_hex(4)
+    store.data["sources"].append(src)
+    save_or_fail()
+    await poller.reload()
+    return public(src)
+
+
+@app.put("/api/sources/{source_id}")
+async def edit_source(source_id: str, request: Request, body: dict = Body(...)):
+    require_admin(request)
+    existing = store.get(source_id)
+    if not existing:
+        raise HTTPException(404, "No such source.")
+    src = merged(body, existing)
+    store.data["sources"][store.data["sources"].index(existing)] = src
+    poller.last.pop(source_id, None)
+    save_or_fail()
+    await poller.reload()
+    return public(src)
+
+
+@app.delete("/api/sources/{source_id}")
+async def delete_source(source_id: str, request: Request):
+    require_admin(request)
+    existing = store.get(source_id)
+    if not existing:
+        raise HTTPException(404, "No such source.")
+    store.data["sources"].remove(existing)
+    save_or_fail()
+    await poller.reload()
+    return {"ok": True}
+
+
+app.mount("/", StaticFiles(directory=Path(__file__).parent.parent / "web", html=True), name="web")

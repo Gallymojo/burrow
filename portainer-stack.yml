@@ -1,0 +1,15 @@
+# Paste into Portainer > Stacks > Add stack > Web editor.
+# Build the image first: Images > Build a new image > Upload, name it burrow:latest.
+# Then open http://<host>:8080, go to Settings, set an admin password and add your sources there.
+services:
+  burrow:
+    image: burrow:latest
+    container_name: burrow
+    restart: unless-stopped
+    ports:
+      - "8080:8080"      # change the left number if 8080 is taken
+    volumes:
+      - burrow-data:/data   # settings and saved logins live here
+
+volumes:
+  burrow-data:
