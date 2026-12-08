@@ -466,11 +466,16 @@ function moveDevColumn(id, onto, after) {
   store('devcols', JSON.stringify(devOrder));
 }
 function devRows() {
-  const q = ui.q.trim().toLowerCase(), state = $('#devstate').value, link = $('#devlink').value;
+  const state = $('#devstate').value, link = $('#devlink').value;
+  // every word typed must be found somewhere; a MAC matches however it is written (aa:bb, aa-bb, aabb)
+  const words = (ui.q + ' ' + $('#devq').value).toLowerCase().split(/\s+/).filter(Boolean);
+  const bare = (t) => t.replace(/[^0-9a-f]/g, '');
+  const hit = (n) => { const hay = [n.name, n.ip, n.mac, n.model, (n.meta || {}).network, devConnection(n), devType(n)].filter(Boolean).join(' ').toLowerCase(), mac = bare(n.mac || '');
+    return words.every((w) => hay.includes(w) || (/^[0-9a-f:.\-]{4,}$/.test(w) && bare(w).length >= 4 && mac.includes(bare(w)))); };
   const all = S.nodes.filter((n) => n.kind !== 'group');
   const col = DEVCOLS.find((c) => c.id === devSort.id);
   const rows = all.filter((n) => (state === 'all' || (state === 'on') === !!n.online) && (link === 'all' || (n.link || {}).type === link)
-    && (!q || [n.name, n.ip, n.mac, n.model, (n.meta || {}).network, devConnection(n)].some((s) => s && String(s).toLowerCase().includes(q))))
+    && hit(n))
     .sort((a, b) => {
       const x = col.key(a), y = col.key(b);
       if (x == null || y == null) return (x == null) - (y == null) || (ipKey(a.ip) || 0) - (ipKey(b.ip) || 0);   // blanks last, whichever way round
@@ -965,6 +970,7 @@ $('#devlink').addEventListener('change', renderDevices);
 $('#devreset').addEventListener('click', () => { devOrder = []; devPrefs.hidden = []; devPrefs.w = {}; store('devcols', '[]'); saveDevPrefs(); renderDevices(); });
 $('#devcolbtn').addEventListener('click', () => toggleDevMenu($('#devcols').hidden));
 $('#devcsv').addEventListener('click', exportDevices);
+$('#devq').addEventListener('input', renderDevices);
 $('#wlcolbtn').addEventListener('click', () => toggleWlMenu($('#wlcols').hidden));
 window.addEventListener('pointerdown', (e) => { if (!$('#wlcols').hidden && !e.target.closest('#wlcolwrap')) toggleWlMenu(false); });
 window.addEventListener('pointerdown', (e) => { if (!$('#devcols').hidden && !e.target.closest('#devcolwrap')) toggleDevMenu(false); });

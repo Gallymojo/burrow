@@ -218,3 +218,4 @@ a.btn { display: inline-block; color: inherit; } a.btn:hover { text-decoration: 
 table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
 .p-pfsense { --c: var(--blue); }
 .issue .btns { display: flex; flex-direction: column; gap: 6px; flex: none; } .issue.muted { opacity: .7; }
+#devq { width: 240px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: inherit; font: inherit; }
