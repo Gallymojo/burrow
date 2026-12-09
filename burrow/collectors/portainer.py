@@ -24,6 +24,16 @@ class Portainer:
         r.raise_for_status()
         return r.json()
 
+    async def act(self, ref, what):
+        """Auto-fix: starts or restarts one container. The only thing Burrow ever changes through Portainer."""
+        path = f"/endpoints/{ref['endpoint']}/docker/containers/{ref['container']}/" + ("restart?t=30" if what == "restart" else "start")
+        r = await self.client.post(f"{self.url}/api{path}", timeout=90)
+        if r.status_code != 304:      # 304: it was already running
+            r.raise_for_status()
+
+    async def can_act(self, ref):
+        return None                   # Portainer has no way to ask; the first real fix will tell
+
     def _host_ip(self, ep):
         override = (self.cfg.get("endpoints") or {}).get(ep.get("Name"))
         if override:
@@ -63,6 +73,7 @@ class Portainer:
                 "ports": ports,
                 "macs": [n["MacAddress"] for n in nets if n.get("MacAddress")],
                 "ips": [n["IPAddress"] for n in nets if n.get("IPAddress")],
+                "ref": {"endpoint": ep["Id"], "container": c["Id"]},
             })
         if self.cfg.get("stats", True):
             running = [w for w in host["workloads"] if w["status"] == "running"]

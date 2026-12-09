@@ -144,7 +144,7 @@ def build(nodes, hosts, links=None, pins=None, leases=None):
                 nodes.append(node)
                 index(node)
         node["platforms"].append({
-            "platform": h["platform"], "name": h["name"], "url": h.get("url"),
+            "platform": h["platform"], "name": h["name"], "url": h.get("url"), "source": h.get("source"),
             "stats": h.get("stats", {}), "workloads": h.get("workloads", []),
         })
         placed.append((h, node))

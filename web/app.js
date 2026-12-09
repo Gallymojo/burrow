@@ -761,6 +761,16 @@ function findIssues() {
     if (n.new) add('info', `${n.name} is new on the network`, [n.ip, n.mac, n.model, 'first seen ' + fmtWhen(n.first_seen)].filter(Boolean).join(' · '),
       'Nothing to do if you recognise it.', { node: n.id });
   }
+  // What auto-fix is in the middle of, or could not do. A watched thing that has merely stopped already has its card above.
+  for (const r of (S.watch || {}).rules || []) {
+    const [, line] = watchLine(r, S.watch.paused), go = r.node && byId.has(r.node) ? { node: r.node } : { view: 'settings' };
+    if (r.state === 'gave_up') add('bad', `Burrow could not bring ${r.name} back`, r.gave_up || line,
+      `Look at it on ${r.host}. Once it works again Burrow goes back to watching it; to have Burrow try once more, press Try again under Settings → Auto-fix.`, { ...go, keys: ['watch:' + r.id] });
+    else if (r.why === 'silent' && ['failing', 'held', 'fixing', 'waiting'].includes(r.state)) add('warn', `${r.name} is running but not answering`, `${r.url} · ${line}`,
+      r.state === 'held' ? 'Auto-fix is paused or switched off for it, so restart it yourself or switch it back on in Settings.' : 'Nothing to do yet: Burrow is dealing with it and will say if that does not help.', { ...go, keys: ['watch:' + r.id] });
+    else if (r.state === 'missing') add('warn', `${r.name} is watched but is no longer on ${r.host}`, line,
+      'If it was renamed or removed, take it off the list under Settings → Auto-fix.', { view: 'settings', keys: ['watch:' + r.id] });
+  }
   const stale = S.nodes.filter((n) => n.web && n.web.info && n.web.info.update);
   for (const kind of new Set(stale.map((n) => n.web.kind))) {
     const list = stale.filter((n) => n.web.kind === kind);
@@ -808,8 +818,8 @@ function renderIssues() {
         catch (e) { alert(/sign in/i.test(e.message) ? 'Sign in under Settings first, then clear it here.' : e.message); }
       } }, 'Clear') : null),
     h('div', { class: 'card' }, events.length
-      ? events.map((e) => h('div', { class: 'event' }, dot(['offline', 'source_down', 'workload_down'].includes(e.kind) ? 'bad' : 'ok'),
-        h('span', { class: 'when' }, fmtWhen(e.t)), e.kind === 'wan_ip' ? h('span', {}, h('b', {}, e.name), ` public address changed: ${e.detail}`)
+      ? events.map((e) => h('div', { class: 'event' }, dot(['offline', 'source_down', 'workload_down', 'fix_failed'].includes(e.kind) ? 'bad' : 'ok'),
+        h('span', { class: 'when' }, fmtWhen(e.t)), /^fix/.test(e.kind) ? h('span', {}, e.detail) : e.kind === 'wan_ip' ? h('span', {}, h('b', {}, e.name), ` public address changed: ${e.detail}`)
           : /^workload_/.test(e.kind) ? h('span', {}, h('b', {}, e.detail), ` ${e.kind === 'workload_down' ? 'stopped' : 'running again'} on ${e.name}`)
           : h('span', {}, h('b', {}, e.name || e.ip || e.id), ' ' + (EVENT[e.kind] || e.kind) + (e.ip && e.name ? ` (${e.ip})` : ''))))
       : h('div', { class: 'sm' }, 'Nothing has changed since Burrow started keeping track.'))].flat(3).filter(Boolean));
@@ -957,7 +967,74 @@ function sourceList() {
       h('button', { class: 'ghost', onclick: async () => { await api('POST', 'api/auth/logout').catch(() => {}); await openSettings(); refresh(); } }, 'Sign out')),
     cards.length ? cards : h('div', { class: 'card empty' }, 'No sources yet, so the map is showing demo data. Add UniFi first: it draws the map. Then add the hosts you want to click into.'),
     cards.length ? finder() : null,
-    notifyCard(), limitsCard(), webCard(), accessCard(), backupCard(), versionCard());
+    watchCard(), notifyCard(), limitsCard(), webCard(), accessCard(), backupCard(), versionCard());
+}
+// ---------- auto-fix ----------
+// What Burrow can bring back by itself: Proxmox guests and Docker containers, each through the source that reports it.
+const watchable = () => S.nodes.flatMap((n) => n.platforms.filter((p) => p.source && ['proxmox', 'docker'].includes(p.platform))
+  .flatMap((p) => p.workloads.map((w) => ({ id: `${p.source}|${p.name}|${w.name}`, source: p.source, host: p.name, name: w.name, w }))));
+const mins = (s) => { const m = Math.max(1, Math.ceil(s / 60)); return `${m} minute${m === 1 ? '' : 's'}`; };
+// One watched thing in words: [dot colour, sentence].
+function watchLine(r, paused) {
+  const what = r.why === 'stopped' ? 'has stopped' : 'is not answering', fix = r.why === 'stopped' ? 'start' : 'restart';
+  const off = r.on === false;
+  switch (r.state) {
+    case 'ok': return [off ? '' : 'ok', (r.url ? 'Running and answering' : 'Running') + (off ? ' · switched off, so Burrow would not fix it' : paused ? ' · auto-fix is paused' : '')];
+    case 'failing': return ['warn', `It ${what}. ` + (off || paused ? `Auto-fix is ${off ? 'switched off for it' : 'paused'}, so Burrow will leave it.` : `Burrow will ${fix} it in ${mins(r.due - Date.now() / 1000)} if it stays that way.`)];
+    case 'held': return ['warn', `It ${what}. Burrow would have ${fix}ed it by now, but auto-fix is ${off ? 'switched off for it' : 'paused'}.`];
+    case 'fixing': return ['warn', `Burrow is ${r.last && r.last.what === 'start' ? 'starting' : 'restarting'} it now.`];
+    case 'waiting': return ['warn', `Burrow ${r.last.what}ed it ${fmtAgo(r.last.t)} ago and is waiting for it to come back.`];
+    case 'gave_up': return ['bad', r.gave_up || 'Burrow could not bring it back.'];
+    case 'missing': return ['warn', 'It is no longer on its host. It may have been removed or renamed.'];
+    case 'blind': return ['', 'Burrow cannot see it right now because its source is not answering, so it will not touch it.'];
+    default: return ['', 'It is paused or already restarting, so Burrow is leaving it alone.'];
+  }
+}
+function watchCard() {
+  const W = S.watch || { rules: [] }, rules = W.rules || [], can = watchable();
+  if (!can.length && !rules.length) return null;      // nothing here that Burrow could start or restart
+  if (!st.wf) st.wf = { id: '', url: '', after: 5 };
+  const f = st.wf, picked = can.find((c) => c.id === f.id), at = picked && byId.get(picked.w.node_id);
+  const say = (ok, message) => { st.watchMsg = { ok, message }; renderSettings(); };
+  const change = async (r, what) => { try { await api('POST', 'api/watch/change', { id: r.id, what }); st.watchMsg = null; await refresh(); } catch (e) { alert(e.message); } renderSettings(); };
+  const row = (r) => {
+    const [cls, line] = watchLine(r, W.paused);
+    return h('div', { class: 'src-card watch-row' }, dot(cls),
+      h('div', { class: 'grow' }, h('div', { class: 'nm' }, r.name, h('span', { class: 'chip' }, r.host)),
+        h('div', { class: 'sm' }, `Started again if it stays stopped for ${mins(r.after * 60)}` + (r.url ? `, restarted if ${r.url} stops answering for that long` : '')),
+        h('div', { class: 'sm' + (cls === 'bad' ? ' err' : '') }, line)),
+      r.state === 'gave_up' ? h('button', { class: 'ghost', onclick: () => change(r, 'retry') }, 'Try again') : null,
+      h('button', { class: 'ghost', onclick: () => { st.wf = { id: r.id, url: r.url, after: r.after }; st.watchMsg = null; renderSettings(); } }, 'Edit'),
+      h('button', { class: 'ghost', onclick: () => change(r, r.on === false ? 'on' : 'off') }, r.on === false ? 'Switch on' : 'Switch off'),
+      h('button', { class: 'ghost', onclick: () => { if (confirm(`Stop watching ${r.name}?`)) change(r, 'remove'); } }, 'Remove'));
+  };
+  const hosts = [...new Set(can.map((c) => c.host))];
+  const pick = h('select', { onchange: (e) => { f.id = e.target.value; renderSettings(); } }, h('option', { value: '' }, 'Choose a guest or container…'),
+    hosts.map((host) => h('optgroup', { label: host }, can.filter((c) => c.host === host).sort((a, b) => a.name.localeCompare(b.name))
+      .map((c) => h('option', { value: c.id, selected: c.id === f.id ? '' : null }, c.name + (c.w.status === 'running' ? '' : ` (${c.w.status})`))))));
+  return h('div', { class: 'card' }, h('h2', {}, 'Auto-fix'),
+    h('p', { class: 'sm' }, 'Burrow can bring a Proxmox guest or a Docker container back by itself. It starts one that has stopped, and restarts one that is running but whose web page has stopped answering. It tries once, writes what it did under Recent changes and to the webhook, and if that did not help it says so and leaves it alone.'),
+    rules.map(row),
+    rules.length ? h('label', { style: 'display:flex;gap:8px;align-items:center;cursor:pointer;margin-top:12px' }, h('input', { type: 'checkbox', checked: W.paused ? '' : null, onchange: async (e) => {
+      try { await api('PUT', 'api/settings', { watch_paused: e.target.checked }); await refresh(); } catch (err) { alert(err.message); }
+      renderSettings();
+    } }), h('span', {}, 'Pause all auto-fixing', h('span', { class: 'sm' }, ' · for when you are working on the hosts yourself'))) : null,
+    h('label', { class: 'field' }, h('span', {}, rules.some((r) => r.id === f.id) ? 'Change how this is watched' : 'Watch another one'), pick),
+    picked ? [
+      h('label', { class: 'field' }, h('span', {}, 'Address to check (optional)'),
+        h('input', { type: 'text', spellcheck: 'false', value: f.url, placeholder: `http://${(at && at.ip) || '192.168.1.50'}:8123`, oninput: (e) => { f.url = e.target.value; } }),
+        h('small', {}, `A web page ${picked.name} serves itself. If it stops answering while ${picked.name} is running, Burrow restarts it: a clean shutdown first, switched off only if it will not go. Leave this empty to only start it again when it stops.`)),
+      h('label', { class: 'field' }, h('span', {}, 'Minutes it must stay broken before Burrow steps in'),
+        h('input', { type: 'number', min: '1', max: '120', step: '1', style: 'max-width:120px', value: f.after, oninput: (e) => { f.after = e.target.value; } }),
+        h('small', {}, 'Long enough for it to boot. Something you shut down on purpose is started again after this long too, so switch its rule off first.'))] : null,
+    st.watchMsg ? h('div', { class: 'result ' + (st.watchMsg.ok ? 'good' : 'bad') }, st.watchMsg.message) : null,
+    picked ? h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: async () => {
+      try {
+        const r = await api('POST', 'api/watch', { source: picked.source, host: picked.host, name: picked.name, url: f.url, after: f.after });
+        st.wf = null; await refresh();
+        say(!r.notes.length, r.notes.length ? `Burrow is watching ${picked.name}, but it will not be able to fix it yet. ` + r.notes.join(' ') : `Burrow is now watching ${picked.name}.`);
+      } catch (e) { say(false, e.message); }
+    } }, 'Save'), h('button', { class: 'ghost', onclick: () => { st.wf = null; st.watchMsg = null; renderSettings(); } }, 'Cancel')) : null);
 }
 function accessCard() {
   const on = st.data.private !== false;

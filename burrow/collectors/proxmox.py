@@ -1,6 +1,7 @@
 import asyncio
 import re
 import time
+from urllib.parse import quote
 
 import httpx
 
@@ -21,11 +22,49 @@ class Proxmox:
         )
         self.sem = asyncio.Semaphore(6)
         self.cache = {}  # (node, vmid) -> (fetched_at, macs, ips)
+        self.pause = 2   # seconds between looks at a running task
 
     async def _get(self, path):
         r = await self.client.get(f"{self.url}/api2/json{path}")
         r.raise_for_status()
         return r.json()["data"]
+
+    # ----- auto-fix: the only things Burrow ever changes on a Proxmox host -----
+    async def _post(self, path, **params):
+        r = await self.client.post(f"{self.url}/api2/json{path}", data=params or None)
+        r.raise_for_status()
+        return r.json()["data"]
+
+    async def _done(self, node, upid, within):
+        """Waits for a Proxmox task to end, and raises if it ended badly or not in time."""
+        until = time.time() + within
+        while time.time() < until:
+            t = await self._get(f"/nodes/{node}/tasks/{quote(str(upid), safe='')}/status")
+            if t.get("status") == "stopped":
+                if t.get("exitstatus") != "OK":
+                    raise RuntimeError(f"Proxmox could not do it: {t.get('exitstatus')}")
+                return
+            await asyncio.sleep(self.pause)
+        raise TimeoutError()
+
+    async def act(self, ref, what):
+        """Starts a guest, or restarts one: a clean shutdown (switched off if it will not go), then a start."""
+        base = f"/nodes/{ref['node']}/{ref['kind']}/{ref['vmid']}/status"
+        if what == "restart":
+            await self._done(ref["node"], await self._post(f"{base}/shutdown", forceStop=1, timeout=90), 150)
+        await self._done(ref["node"], await self._post(f"{base}/start"), 120)
+
+    async def can_act(self, ref):
+        """None if the login may start and stop this guest, otherwise what to change. Asks; changes nothing."""
+        try:
+            perms = await self._get(f"/access/permissions?path=/vms/{ref['vmid']}")
+        except httpx.HTTPError:
+            return None          # could not ask: the first real fix will tell
+        if any("VM.PowerMgmt" in (v or {}) for v in (perms or {}).values()):
+            return None
+        return ("The Proxmox login Burrow uses may look but not start or stop this guest. In Proxmox, go to Datacenter → "
+                f"Permissions → Add → API Token Permission, choose path /vms/{ref['vmid']}, Burrow's token and the role PVEVMUser. "
+                "If the token has Privilege Separation switched off, give the role to its user instead.")
 
     async def _nics(self, g):
         """MACs (and static LXC IPs) from the guest config; this is how guests are matched to map devices."""
@@ -80,5 +119,6 @@ class Proxmox:
                 "cpu": round(g.get("cpu", 0) * 100, 1), "cpus": g.get("maxcpu"),
                 "mem_used": g.get("mem"), "mem_max": g.get("maxmem"), "uptime": g.get("uptime"),
                 "detail": f"ID {g['vmid']}", "macs": macs, "ips": ips,
+                "ref": {"node": g["node"], "kind": g["type"], "vmid": g["vmid"]},
             })
         return {"nodes": [], "hosts": list(hosts.values())}

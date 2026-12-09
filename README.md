@@ -85,6 +85,27 @@ Burrow remembers when each device was first seen and since when it has been on o
   links to it. Shelly, Tasmota, ESPHome and WLED are recognised by name. It can be switched off
   in Settings.
 
+## Auto-fix
+
+Off until you pick something. Under **Settings → Auto-fix**, choose a Proxmox guest or a Docker
+container and Burrow keeps it running:
+
+- one that has **stopped** is started again;
+- one that is **running but not answering** at the address you give (its own web page, say
+  `http://192.168.1.50:8123` for Home Assistant) is restarted: a clean shutdown, switched off only
+  if it will not go, then a start.
+
+It is careful on purpose. The fault has to last for the minutes you set (five by default), Burrow
+tries **once**, and what it did goes into Recent changes and to the webhook. If that did not help,
+or the login may not do it, it says so under Issues and leaves the thing alone until it works again
+or you press **Try again**. It never fixes the same thing more than three times in a day, never
+acts while the source is not answering, and one checkbox pauses all of it while you work on the
+hosts yourself. Something you shut down on purpose is started again too, so switch its rule off first.
+
+For Proxmox the API token needs the role **PVEVMUser** on the guests it should fix (Datacenter →
+Permissions → Add → API Token Permission, path `/vms/<id>`); Settings tells you when it is missing.
+For Docker the Portainer access token must belong to a user who may manage that environment.
+
 ## Notifications and backup
 
 In Settings, give a **webhook address** and Burrow posts a JSON message (`title`, `message`,
@@ -100,7 +121,8 @@ volume, because then everything is lost each time the stack is updated.
 
 ## Notes
 
-- Burrow only reads. Give it read-only credentials.
+- Burrow only reads, with one exception: Auto-fix starts and restarts the guests and containers you
+  picked. Give it read-only credentials, plus the right to start and stop just those.
 - A second, view-only password can be set for a wall display or family: it shows everything and
   can change nothing.
 - Settings shows which build is running and whether GitHub has a newer one.

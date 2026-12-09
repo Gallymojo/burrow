@@ -59,6 +59,12 @@ class History:
         del self.events[:-MAX_EVENTS]
         self.dirty = True
 
+    def note(self, kind, ident, name, detail):
+        """Something Burrow did itself (an auto-fix), added to the log of changes."""
+        out = []
+        self._event(out, time.time(), kind, ident, name, None, detail)
+        return out[0]
+
     def observe(self, nodes, sources, now=None):
         """Marks each node with first_seen / since / new, and returns what changed since last time."""
         now = now or time.time()
@@ -187,6 +193,8 @@ WORDS = {"offline": "went offline", "online": "is back online", "new": "is new o
 
 
 def sentence(e):
+    if e["kind"].startswith("fix"):
+        return e.get("detail")
     if e["kind"] in ("workload_down", "workload_up"):
         return f"{e.get('detail')} {'stopped' if e['kind'] == 'workload_down' else 'running again'} on {e.get('name')}"
     if e["kind"] == "wan_ip":

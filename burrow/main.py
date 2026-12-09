@@ -12,7 +12,7 @@ import httpx
 from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import config, demo, discover, model, schema
+from . import config, demo, discover, model, schema, watchdog
 from .history import History, sentence
 from .webcheck import WebCheck
 from .collectors import TYPES
@@ -24,6 +24,8 @@ store = Store()
 history = History()
 notify_state = {"error": None, "sent": 0}
 webcheck = WebCheck()
+watch = watchdog.Watchdog()
+WATCH_EVERY = 30                                # seconds between looks at what auto-fix watches
 LIMITS = {"cpu": 90, "mem": 92, "disk": 90}     # percent at which a host counts as running hot
 WAIT = 2                                        # minutes something must stay down before a message goes out
 DOWN = {"offline": "online", "source_down": "source_up", "workload_down": "workload_up"}
@@ -134,7 +136,7 @@ class Poller:
     """Every source polls on its own, so a slow or dead one never holds up the others."""
 
     def __init__(self):
-        self.tasks, self.collectors, self.last = [], [], {}
+        self.tasks, self.collectors, self.last, self.by_id = [], [], {}, {}
 
     async def reload(self):
         for t in self.tasks:
@@ -142,7 +144,7 @@ class Poller:
         await asyncio.gather(*self.tasks, return_exceptions=True)
         for c in self.collectors:
             await close(c)
-        self.tasks, self.collectors = [], []
+        self.tasks, self.collectors, self.by_id = [], [], {}
         sources = store.data["sources"]
         self.last = {k: v for k, v in self.last.items() if k in {s["id"] for s in sources}}
         if not sources:
@@ -164,6 +166,7 @@ class Poller:
                 statuses[sid] = {"name": name, "type": src.get("type"), "ok": False, "error": explain(e), "ms": 0}
                 continue
             self.collectors.append(collector)
+            self.by_id[sid] = collector
             statuses[sid] = {"name": name, "type": collector.type, "ok": None, "error": "waiting for first answer", "ms": 0}
             self.tasks.append(asyncio.create_task(self._loop(sid, name, collector, statuses, order, devices)))
         self._rebuild(order, statuses, devices)
@@ -179,7 +182,7 @@ class Poller:
                     pins[h["name"]] = pin
             nodes += [dict(n) for n in data["nodes"]]
             leases += data.get("leases") or []
-            hosts += [{**h, "workloads": [dict(w) for w in h["workloads"]]} for h in data["hosts"]]
+            hosts += [{**h, "source": sid, "workloads": [dict(w) for w in h["workloads"]]} for h in data["hosts"]]
         built = model.build(nodes, hosts, store.data.get("links"), pins, leases)
         sources = [{"id": s, **statuses[s]} for s in order]
         rename(built)
@@ -221,7 +224,7 @@ async def notify(events, url=None):
     """Posts what changed to the webhook from Settings (Home Assistant, ntfy, anything that takes JSON)."""
     url = url or store.data.get("webhook")
     wanted = store.data.get("notify") or ["offline", "online", "source_down", "source_up", "new", "workload_down", "workload_up", "wan_ip"]
-    events = [e for e in events if e["kind"] in wanted or e["kind"] == "test"]
+    events = [e for e in events if e["kind"] in wanted or e["kind"] == "test" or e["kind"].startswith("fix")]
     if not url or not events:
         return None
     lines = [e["detail"] if e["kind"] == "test" else sentence(e) for e in events]
@@ -233,6 +236,73 @@ async def notify(events, url=None):
     except Exception as e:  # a broken webhook must never disturb the map
         notify_state["error"] = explain(e)
     return notify_state["error"]
+
+
+# ---------------------------------------------------------------- auto-fix
+
+def watch_rules():
+    return store.data.get("watch") or []
+
+
+def log_fix(rule, events):
+    """Writes what auto-fix did into Recent changes and sends it to the webhook straight away."""
+    made = [history.note(kind, "fix:" + rule["id"], rule["name"], detail) for kind, detail in events]
+    if made:
+        state.update(events=history.events[-60:])
+        history.save()
+        if store.data.get("webhook"):
+            asyncio.create_task(notify(made))
+
+
+async def run_fix(rule, platform, w, action):
+    error = None
+    try:
+        collector = poller.by_id.get(rule["source"])
+        if collector is None or not hasattr(collector, "act") or not w.get("ref"):
+            raise RuntimeError("Its source is no longer set up in Burrow.")
+        await asyncio.wait_for(collector.act(w["ref"], action), 330)
+    except Exception as e:  # whatever went wrong is reported, never retried in a loop
+        error = e
+        log.warning("auto-fix: could not %s %s on %s: %r", action, rule["name"], rule["host"], e)
+    log_fix(rule, watch.finished(rule, platform, error, time.time()))
+
+
+async def watch_tick():
+    """One look at everything auto-fix watches: decide, act where it is due, and publish the result for the page."""
+    rules, paused, now = watch_rules(), bool(store.data.get("watch_paused")), time.time()
+    current = {s.get("id") for s in state["sources"] if s.get("ok") and not s.get("stale")}
+    found = [watchdog.find(state["nodes"], r) for r in rules]
+    ask = [bool(r["url"]) and w is not None and w.get("status") == "running" for r, (_, _, w) in zip(rules, found)]
+    replies = {}
+    if any(ask):
+        async with httpx.AsyncClient(verify=False, timeout=httpx.Timeout(8, connect=4), follow_redirects=True, max_redirects=5) as client:
+            got = await asyncio.gather(*(watchdog.answers(client, r["url"]) for r, a in zip(rules, ask) if a))
+        replies = dict(zip([r["id"] for r, a in zip(rules, ask) if a], got))
+    shown = []
+    for rule, (n, p, w) in zip(rules, found):
+        stats = (p or {}).get("stats") or {}
+        fresh = rule["source"] in current and not stats.get("error") and stats.get("online") is not False
+        status, action, events = watch.step(rule, w, fresh, replies.get(rule["id"]), now, paused)
+        log_fix(rule, events)
+        if action:
+            log.warning("auto-fix: %s %s on %s", action, rule["name"], rule["host"])
+            watch.started(rule, action, now)
+            asyncio.create_task(run_fix(rule, p["platform"], w, action))
+        shown.append({**rule, **status, "platform": (p or {}).get("platform"),
+                      "node": (w or {}).get("node_id") or (n or {}).get("id")})
+    for gone in set(watch.rt) - {r["id"] for r in rules}:
+        watch.forget(gone)
+    state.update(watch={"paused": paused, "rules": shown})
+
+
+async def watch_loop():
+    await asyncio.sleep(20)
+    while True:
+        try:
+            await watch_tick()
+        except Exception:  # a fault here must never stop the watching
+            log.exception("auto-fix check failed")
+        await asyncio.sleep(WATCH_EVERY)
 
 
 @asynccontextmanager
@@ -249,9 +319,10 @@ async def lifespan(app):
             except OSError as e:
                 log.warning("could not save settings to %s: %s", store.path, e)
     await poller.reload()
+    watching = asyncio.create_task(watch_loop())
     yield
     history.save(force=True)
-    for t in poller.tasks:
+    for t in [watching, *poller.tasks]:
         t.cancel()
 
 
@@ -473,6 +544,9 @@ async def save_settings(request: Request, body: dict = Body(...)):
         store.data["private"] = bool(body["private"])
     if "webcheck" in body:
         store.data["webcheck"] = bool(body["webcheck"])
+    if "watch_paused" in body:
+        store.data["watch_paused"] = bool(body["watch_paused"])
+        state.setdefault("watch", {"rules": []})["paused"] = store.data["watch_paused"]
     if "viewer_password" in body:
         password = str(body.get("viewer_password") or "")
         if password and len(password) < 8:
@@ -510,6 +584,62 @@ async def mute(request: Request, body: dict = Body(...)):
     return {"ok": True, "muted": store.data["muted"]}
 
 
+@app.post("/api/watch")
+async def save_watch(request: Request, body: dict = Body(...)):
+    """Auto-fix: start watching a guest or container, or change how it is watched."""
+    require_admin(request)
+    try:
+        rule = watchdog.clean(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _, p, w = watchdog.find(state["nodes"], rule)
+    if w is None:
+        raise HTTPException(400, f"{rule['name']} is not on the map right now, so Burrow cannot watch it.")
+    if p["platform"] not in watchdog.CAN_FIX or not w.get("ref"):
+        raise HTTPException(400, "Burrow can only start and restart Proxmox guests and Docker containers.")
+    if rule["url"] and w.get("status") == "running":
+        async with httpx.AsyncClient(verify=False, timeout=httpx.Timeout(8, connect=4), follow_redirects=True, max_redirects=5) as client:
+            if not await watchdog.answers(client, rule["url"]):
+                raise HTTPException(400, f"{rule['url']} does not answer right now, so Burrow cannot use it to tell whether "
+                                         f"{rule['name']} is working. Check the address and the port.")
+    store.data["watch"] = ([r for r in watch_rules() if r["id"] != rule["id"]] + [rule])[-100:]
+    save_or_fail()
+    watch.forget(rule["id"])
+    notes = []
+    collector = poller.by_id.get(rule["source"])
+    try:
+        warning = await asyncio.wait_for(collector.can_act(w["ref"]), 10) if hasattr(collector, "can_act") else None
+    except Exception:
+        warning = None
+    if warning:
+        notes.append(warning)
+    await watch_tick()
+    return {"ok": True, "notes": notes}
+
+
+@app.post("/api/watch/change")
+async def change_watch(request: Request, body: dict = Body(...)):
+    """Auto-fix: stop watching something, switch one rule off or on, or let Burrow try again after it gave up."""
+    require_admin(request)
+    ident, what = str(body.get("id") or ""), body.get("what")
+    rules = watch_rules()
+    rule = next((r for r in rules if r["id"] == ident), None)
+    if rule is None:
+        raise HTTPException(404, "Burrow is no longer watching that.")
+    if what == "remove":
+        store.data["watch"] = [r for r in rules if r is not rule]
+    elif what in ("on", "off"):
+        rule["on"] = what == "on"
+    elif what != "retry":
+        raise HTTPException(400, "Unknown change.")
+    if what != "retry":
+        save_or_fail()
+    if not (watch.rt.get(ident) or {}).get("busy"):
+        watch.forget(ident)
+    await watch_tick()
+    return {"ok": True}
+
+
 @app.post("/api/settings/test-webhook")
 async def test_webhook(request: Request, body: dict = Body(...)):
     require_admin(request)
@@ -540,7 +670,7 @@ def backup_list():
     return out
 
 
-RESTORED = ("sources", "interval", "links", "dismissed", "webhook", "notify", "notify_after", "limits", "muted", "private", "names", "webcheck")
+RESTORED = ("sources", "interval", "links", "dismissed", "webhook", "notify", "notify_after", "limits", "muted", "private", "names", "webcheck", "watch", "watch_paused")
 
 
 @app.post("/api/backups/restore")
