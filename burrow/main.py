@@ -193,7 +193,7 @@ class Poller:
         state.update(generated=time.time(), demo=False, sources=sources, nodes=built, events=history.events[-60:],
                      storage_ok=store.persistence()[0], limits=limits(), muted=store.data.get("muted") or [])
         send = due_messages(fresh)
-        if send and store.data.get("webhook"):
+        if send and notifying():
             asyncio.create_task(notify(send))
 
     async def _loop(self, sid, name, collector, statuses, order, devices):
@@ -220,22 +220,53 @@ class Poller:
 poller = Poller()
 
 
-async def notify(events, url=None):
-    """Posts what changed to the webhook from Settings (Home Assistant, ntfy, anything that takes JSON)."""
-    url = url or store.data.get("webhook")
+def notifying():
+    return bool(store.data.get("webhook") or store.data.get("webhook2"))
+
+
+async def post_json(client, url, lines, events):
+    r = await client.post(url, json={"title": "Burrow", "message": "; ".join(lines), "lines": lines, "events": events})
+    r.raise_for_status()
+
+
+async def post_text(client, url, lines):
+    """The message as plain text with the title in a header: what ntfy and others like it take."""
+    r = await client.post(url, content="\n".join(lines).encode(), headers={"Title": "Burrow", "Content-Type": "text/plain; charset=utf-8"})
+    r.raise_for_status()
+
+
+async def notify(events, url=None, url2=None):
+    """Posts what changed to the webhook from Settings (Home Assistant, anything that takes JSON).
+
+    The second address is the way round: it gets the message, as plain text, when the first cannot
+    be reached, so that "Home Assistant is not answering" does not have to travel through Home Assistant.
+    """
+    testing = url is not None or url2 is not None
+    if not testing:
+        url, url2 = store.data.get("webhook"), store.data.get("webhook2")
     wanted = store.data.get("notify") or ["offline", "online", "source_down", "source_up", "new", "workload_down", "workload_up", "wan_ip"]
     events = [e for e in events if e["kind"] in wanted or e["kind"] == "test" or e["kind"].startswith("fix")]
-    if not url or not events:
+    if not (url or url2) or not events:
         return None
     lines = [e["detail"] if e["kind"] == "test" else sentence(e) for e in events]
-    try:
-        async with httpx.AsyncClient(verify=False, timeout=10) as client:
-            r = await client.post(url, json={"title": "Burrow", "message": "; ".join(lines), "lines": lines, "events": events})
-            r.raise_for_status()
-        notify_state.update(error=None, sent=notify_state["sent"] + 1)
-    except Exception as e:  # a broken webhook must never disturb the map
-        notify_state["error"] = explain(e)
-    return notify_state["error"]
+    error = None
+    async with httpx.AsyncClient(verify=False, timeout=10) as client:
+        if url:
+            try:
+                await post_json(client, url, lines, events)
+            except Exception as e:  # a broken webhook must never disturb the map
+                error = explain(e)
+        if url2 and (error or not url):
+            try:
+                await post_text(client, url2, lines + (["(Sent here because the first address did not answer.)"] if error else []))
+                error = error and "The first address did not answer (" + error + "). The message went to the second one."
+            except Exception as e:
+                error = (("First address: " + error + " Second address: ") if error else "") + explain(e)
+    if not testing:
+        notify_state["error"] = error
+        if not error:
+            notify_state["sent"] += 1
+    return error
 
 
 # ---------------------------------------------------------------- auto-fix
@@ -250,7 +281,7 @@ def log_fix(rule, events):
     if made:
         state.update(events=history.events[-60:])
         history.save()
-        if store.data.get("webhook"):
+        if notifying():
             asyncio.create_task(notify(made))
 
 
@@ -546,7 +577,7 @@ async def list_sources(request: Request):
     ok, why = store.persistence()
     return {"types": schema.TYPES, "sources": [public(s) for s in store.data["sources"]],
             "interval": store.data.get("interval", 30), "storage": {"ok": ok, "why": why},
-            "webhook": store.data.get("webhook") or "", "notify_error": notify_state["error"],
+            "webhook": store.data.get("webhook") or "", "webhook2": store.data.get("webhook2") or "", "notify_error": notify_state["error"],
             "notify_after": store.data.get("notify_after", WAIT), "limits": limits(),
             "viewer": bool(store.data.get("viewer")), "webcheck": store.data.get("webcheck", True), "backups": backup_list(),
             "private": store.data.get("private", True)}
@@ -555,12 +586,13 @@ async def list_sources(request: Request):
 @app.put("/api/settings")
 async def save_settings(request: Request, body: dict = Body(...)):
     require_admin(request)
-    if "webhook" in body:
-        url = str(body.get("webhook") or "").strip()
-        if url and not url.startswith(("http://", "https://")):
-            raise HTTPException(400, "The address must start with http:// or https://")
-        store.data["webhook"] = url
-        notify_state["error"] = None
+    for key in ("webhook", "webhook2"):
+        if key in body:
+            url = str(body.get(key) or "").strip()
+            if url and not url.startswith(("http://", "https://")):
+                raise HTTPException(400, "The address must start with http:// or https://")
+            store.data[key] = url
+            notify_state["error"] = None
     if "private" in body:
         store.data["private"] = bool(body["private"])
     if "webcheck" in body:
@@ -666,11 +698,12 @@ async def change_watch(request: Request, body: dict = Body(...)):
 @app.post("/api/settings/test-webhook")
 async def test_webhook(request: Request, body: dict = Body(...)):
     require_admin(request)
-    url = str(body.get("webhook") or "").strip()
+    second = bool(body.get("second"))   # try the second address by itself, as if the first had failed
+    url = str(body.get("webhook2" if second else "webhook") or "").strip()
     if not url.startswith(("http://", "https://")):
         raise HTTPException(400, "The address must start with http:// or https://")
     error = await notify([{"t": int(time.time()), "kind": "test", "id": "test", "name": "Burrow",
-                           "detail": "This is a test message from Burrow."}], url)
+                           "detail": "This is a test message from Burrow."}], *((None, url) if second else (url, None)))
     return {"ok": not error, "message": error or "Sent. Check that it arrived."}
 
 
@@ -693,7 +726,7 @@ def backup_list():
     return out
 
 
-RESTORED = ("sources", "interval", "links", "dismissed", "webhook", "notify", "notify_after", "limits", "muted", "private", "names", "webcheck", "watch", "watch_paused")
+RESTORED = ("sources", "interval", "links", "dismissed", "webhook", "webhook2", "notify", "notify_after", "limits", "muted", "private", "names", "webcheck", "watch", "watch_paused")
 
 
 @app.post("/api/backups/restore")

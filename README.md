@@ -114,6 +114,11 @@ or a new device appears. A Home Assistant automation with a Webhook trigger can 
 phone. Something that goes down is only reported once it has stayed down for a few minutes
 (two by default); if it is back sooner, nothing is sent.
 
+A **second address** is used when the first cannot be reached, so the news that Home Assistant is
+down does not have to travel through Home Assistant. It gets the message as plain text with the
+title in a `Title` header, which is what [ntfy](https://ntfy.sh) takes: pick a long topic name
+nobody could guess, subscribe to it in the ntfy app, and give `https://ntfy.sh/<that name>`.
+
 Burrow keeps the settings as they were before each change (the last ten) in `/data/backups`;
 Settings lists them and can go back to one. **Download backup** saves every source with its login in one file; **Restore** loads it again. The
 file is readable, so keep it private. Settings shows a red warning when `/data` is not on a named

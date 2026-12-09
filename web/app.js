@@ -1104,12 +1104,15 @@ function limitsCard() {
     } }, 'Save')));
 }
 function notifyCard() {
-  if (st.hook == null) { st.hook = st.data.webhook || ''; st.wait = st.data.notify_after ?? 2; }
+  if (st.hook == null) { st.hook = st.data.webhook || ''; st.hook2 = st.data.webhook2 || ''; st.wait = st.data.notify_after ?? 2; }
   const say = (ok, message) => { st.hookMsg = { ok, message }; renderSettings(); };
   const input = h('input', { type: 'text', value: st.hook, placeholder: 'http://homeassistant.local:8123/api/webhook/burrow', spellcheck: 'false', oninput: (e) => { st.hook = e.target.value; } });
   return h('div', { class: 'card' }, h('h2', {}, 'Notifications'),
     h('p', { class: 'sm' }, 'Burrow can tell another system when a device goes offline or comes back, a source stops answering, or something new joins the network. It sends a small JSON message with "title" and "message" to this address. In Home Assistant, make an automation with a Webhook trigger and paste its address here.'),
     h('label', { class: 'field' }, h('span', {}, 'Webhook address (optional)'), input),
+    h('label', { class: 'field' }, h('span', {}, 'Second address, for when the first does not answer (optional)'),
+      h('input', { type: 'text', value: st.hook2, placeholder: 'https://ntfy.sh/a-long-name-only-you-know', spellcheck: 'false', oninput: (e) => { st.hook2 = e.target.value; } }),
+      h('span', { class: 'sm' }, 'If Home Assistant is the thing that is down, a message sent to it goes nowhere. Give an address outside your network here, such as an ntfy topic, and Burrow sends the message there as plain text whenever the first address cannot be reached. With no first address, every message goes here.')),
     h('label', { class: 'field' }, h('span', {}, 'Minutes something must stay down before a message is sent'),
       h('input', { type: 'number', min: '0', max: '120', step: '1', style: 'max-width:120px', value: st.wait, oninput: (e) => { st.wait = e.target.value; } }),
       h('span', { class: 'sm' }, 'If it is back within that time, nothing is sent. 0 sends at once.')),
@@ -1117,7 +1120,8 @@ function notifyCard() {
     st.hookMsg ? h('div', { class: 'result ' + (st.hookMsg.ok ? 'good' : 'bad') }, st.hookMsg.message) : null,
     h('div', { class: 'actions' },
       h('button', { class: 'ghost', onclick: async () => { try { const r = await api('POST', 'api/settings/test-webhook', { webhook: st.hook }); say(r.ok, r.message); } catch (e) { say(false, e.message); } } }, 'Send a test'),
-      h('button', { class: 'primary', onclick: async () => { try { await api('PUT', 'api/settings', { webhook: st.hook, notify_after: st.wait }); st.data.webhook = st.hook; st.data.notify_after = st.wait; say(true, st.hook ? 'Saved.' : 'Saved. Notifications are off.'); } catch (e) { say(false, e.message); } } }, 'Save')));
+      h('button', { class: 'ghost', onclick: async () => { try { const r = await api('POST', 'api/settings/test-webhook', { webhook2: st.hook2, second: true }); say(r.ok, r.message); } catch (e) { say(false, e.message); } } }, 'Test the second'),
+      h('button', { class: 'primary', onclick: async () => { try { await api('PUT', 'api/settings', { webhook: st.hook, webhook2: st.hook2, notify_after: st.wait }); st.data.webhook = st.hook; st.data.webhook2 = st.hook2; st.data.notify_after = st.wait; say(true, st.hook || st.hook2 ? 'Saved.' : 'Saved. Notifications are off.'); } catch (e) { say(false, e.message); } } }, 'Save')));
 }
 function backupCard() {
   const pick = h('input', { type: 'file', accept: '.json,application/json', hidden: '', onchange: async (e) => {
