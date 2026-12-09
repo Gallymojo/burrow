@@ -72,7 +72,8 @@ class Store:
         self.data["admin"] = {"salt": salt, "hash": self._hash(password, salt)}
 
     # ----- the settings as they were before a change, so a mistake can be undone -----
-    KEEP, APART = 10, 600
+    KEEP, APART, KEEP_OWN = 10, 600, 20
+    OWN = "-kept.json"   # a copy you asked for: Burrow never clears these away by itself
 
     @property
     def backups(self):
@@ -89,17 +90,31 @@ class Store:
         try:
             if not os.path.exists(self.path):
                 return
-            names = self.list_backups()
+            names = [f for f in self.list_backups() if not f.endswith(self.OWN)]
             if names and time.time() - os.path.getmtime(os.path.join(self.backups, names[-1])) < self.APART:
                 return
             os.makedirs(self.backups, exist_ok=True)
             target = os.path.join(self.backups, time.strftime("burrow-%Y%m%d-%H%M%S.json"))
             shutil.copyfile(self.path, target)
             os.chmod(target, 0o600)
-            for old in self.list_backups()[:-self.KEEP]:
+            for old in (names + [os.path.basename(target)])[:-self.KEEP]:
                 os.remove(os.path.join(self.backups, old))
         except OSError:
             pass
+
+    def backup_now(self):
+        """A copy of the settings as they are now, kept until you delete it. Returns why not, or None."""
+        if len([f for f in self.list_backups() if f.endswith(self.OWN)]) >= self.KEEP_OWN:
+            return f"There are already {self.KEEP_OWN} copies of your own. Delete one first."
+        try:
+            os.makedirs(self.backups, exist_ok=True)
+            target = os.path.join(self.backups, time.strftime("burrow-%Y%m%d-%H%M%S") + self.OWN)
+            with open(target, "w") as f:
+                json.dump(self.data, f, indent=1)
+            os.chmod(target, 0o600)
+            return None
+        except OSError as e:
+            return f"The copy could not be written ({e.strerror or e})."
 
     def delete_backup(self, name):
         if name not in self.list_backups():

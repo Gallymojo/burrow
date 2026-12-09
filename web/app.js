@@ -1142,9 +1142,12 @@ function backupCard() {
   return h('div', { class: 'card' }, h('h2', {}, 'Backup'),
     h('p', { class: 'sm' }, 'The backup file holds every source and its saved login in readable form. Keep it somewhere private.'),
     h('div', { class: 'actions' }, h('a', { class: 'ghost btn', href: 'api/backup', download: '' }, 'Download backup'),
-      h('button', { class: 'ghost', onclick: () => pick.click() }, 'Restore from a backup…'), pick),
-    ...((st.data.backups || []).length ? [h('p', { class: 'sm', style: 'margin-top:14px' }, 'Burrow also keeps the settings as they were before each change (the last ten, at most one every ten minutes). Going back to one leaves the passwords as they are now. A downloaded copy holds the saved logins, like the backup file.'),
-      ...st.data.backups.map((b) => h('div', { class: 'event' }, h('span', { class: 'when', style: 'width:150px' }, fmtWhen(b.t)), h('span', { style: 'flex:1' }, `as it was ${fmtAgo(b.t)} ago`),
+      h('button', { class: 'ghost', onclick: () => pick.click() }, 'Restore from a backup…'), pick,
+      h('button', { class: 'ghost', title: 'Keep a copy of the settings as they are now, here on the server', onclick: async () => {
+        try { const r = await api('POST', 'api/backups/now'); st.data.backups = r.backups; renderSettings(); } catch (e) { alert(e.message); }
+      } }, 'Keep a copy now')),
+    ...((st.data.backups || []).length ? [h('p', { class: 'sm', style: 'margin-top:14px' }, 'Burrow also keeps the settings as they were before each change (the last ten, at most one every ten minutes). A copy you make yourself stays until you delete it. Going back to one leaves the passwords as they are now. A downloaded copy holds the saved logins, like the backup file.'),
+      ...st.data.backups.map((b) => h('div', { class: 'event' }, h('span', { class: 'when', style: 'width:150px' }, fmtWhen(b.t)), h('span', { style: 'flex:1' }, b.own ? `your own copy, ${fmtAgo(b.t)} ago` : `as it was ${fmtAgo(b.t)} ago`),
         h('button', { class: 'lnk', onclick: async () => {
           if (!confirm(`Go back to the settings from ${fmtWhen(b.t)}?`)) return;
           try { await api('POST', 'api/backups/restore', { name: b.name }); st.hook = null; st.lim = null; await openSettings(); refresh(); } catch (e) { alert(e.message); }

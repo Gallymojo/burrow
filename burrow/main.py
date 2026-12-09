@@ -719,11 +719,23 @@ def backup_list():
     out = []
     for name in reversed(store.list_backups()):
         try:
-            when = time.mktime(time.strptime(name, "burrow-%Y%m%d-%H%M%S.json"))
+            when = time.mktime(time.strptime(name[:22], "burrow-%Y%m%d-%H%M%S"))
         except ValueError:
             continue
-        out.append({"name": name, "t": int(when)})
-    return out
+        if name[22:] not in (".json", store.OWN):
+            continue
+        out.append({"name": name, "t": int(when), "own": name.endswith(store.OWN)})
+    return sorted(out, key=lambda b: -b["t"])
+
+
+@app.post("/api/backups/now")
+async def backup_now(request: Request):
+    """Keeps a copy of the settings as they are at this moment, before trying something."""
+    require_admin(request)
+    why = store.backup_now()
+    if why:
+        raise HTTPException(400, why)
+    return {"ok": True, "backups": backup_list()}
 
 
 RESTORED = ("sources", "interval", "links", "dismissed", "webhook", "webhook2", "notify", "notify_after", "limits", "muted", "private", "names", "webcheck", "watch", "watch_paused")
