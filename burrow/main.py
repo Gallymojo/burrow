@@ -254,6 +254,21 @@ def log_fix(rule, events):
             asyncio.create_task(notify(made))
 
 
+allowed = {}          # rule id -> {"at", "msg"}: whether the login may start and stop it; msg is None when it may
+ALLOWED_EVERY = 600   # asked again this often, so a permission added in Proxmox shows up by itself
+
+
+async def check_allowed(rule, w):
+    """Asks the source whether Burrow's login could carry out a fix for this rule. Changes nothing."""
+    collector = poller.by_id.get(rule["source"])
+    try:
+        msg = await asyncio.wait_for(collector.can_act(w["ref"]), 10) if hasattr(collector, "can_act") and w.get("ref") else None
+    except Exception:  # could not ask: keep what was known
+        msg = (allowed.get(rule["id"]) or {}).get("msg")
+    allowed[rule["id"]] = {"at": time.time(), "msg": msg}
+    return msg
+
+
 async def run_fix(rule, platform, w, action):
     error = None
     try:
@@ -283,15 +298,21 @@ async def watch_tick():
         stats = (p or {}).get("stats") or {}
         fresh = rule["source"] in current and not stats.get("error") and stats.get("online") is not False
         status, action, events = watch.step(rule, w, fresh, replies.get(rule["id"]), now, paused)
+        known = allowed.get(rule["id"])
+        if w is not None and fresh and (known is None or now - known["at"] > ALLOWED_EVERY):
+            allowed[rule["id"]] = {"at": now, "msg": (known or {}).get("msg")}     # asked in the background, never holds up the look
+            asyncio.create_task(check_allowed(rule, w))
         log_fix(rule, events)
         if action:
             log.warning("auto-fix: %s %s on %s", action, rule["name"], rule["host"])
             watch.started(rule, action, now)
             asyncio.create_task(run_fix(rule, p["platform"], w, action))
-        shown.append({**rule, **status, "platform": (p or {}).get("platform"),
+        shown.append({**rule, **status, "platform": (p or {}).get("platform"), "cannot": (allowed.get(rule["id"]) or {}).get("msg"),
                       "node": (w or {}).get("node_id") or (n or {}).get("id")})
     for gone in set(watch.rt) - {r["id"] for r in rules}:
         watch.forget(gone)
+    for gone in set(allowed) - {r["id"] for r in rules}:
+        del allowed[gone]
     state.update(watch={"paused": paused, "rules": shown})
 
 
@@ -605,21 +626,16 @@ async def save_watch(request: Request, body: dict = Body(...)):
     store.data["watch"] = ([r for r in watch_rules() if r["id"] != rule["id"]] + [rule])[-100:]
     save_or_fail()
     watch.forget(rule["id"])
-    notes = []
-    collector = poller.by_id.get(rule["source"])
-    try:
-        warning = await asyncio.wait_for(collector.can_act(w["ref"]), 10) if hasattr(collector, "can_act") else None
-    except Exception:
-        warning = None
-    if warning:
-        notes.append(warning)
+    allowed.pop(rule["id"], None)
+    warning = await check_allowed(rule, w)
     await watch_tick()
-    return {"ok": True, "notes": notes}
+    return {"ok": True, "notes": [warning] if warning else []}
 
 
 @app.post("/api/watch/change")
 async def change_watch(request: Request, body: dict = Body(...)):
-    """Auto-fix: stop watching something, switch one rule off or on, or let Burrow try again after it gave up."""
+    """Auto-fix: stop watching something, switch one rule off or on, let Burrow try again after it gave up,
+    or ask again whether its login may fix it."""
     require_admin(request)
     ident, what = str(body.get("id") or ""), body.get("what")
     rules = watch_rules()
@@ -630,6 +646,13 @@ async def change_watch(request: Request, body: dict = Body(...)):
         store.data["watch"] = [r for r in rules if r is not rule]
     elif what in ("on", "off"):
         rule["on"] = what == "on"
+    elif what == "check":
+        _, _, w = watchdog.find(state["nodes"], rule)
+        if w is None:
+            raise HTTPException(400, f"{rule['name']} is not on the map right now, so Burrow cannot ask.")
+        cannot = await check_allowed(rule, w)
+        await watch_tick()
+        return {"ok": True, "cannot": cannot}
     elif what != "retry":
         raise HTTPException(400, "Unknown change.")
     if what != "retry":

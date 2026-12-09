@@ -768,6 +768,8 @@ function findIssues() {
       `Look at it on ${r.host}. Once it works again Burrow goes back to watching it; to have Burrow try once more, press Try again under Settings → Auto-fix.`, { ...go, keys: ['watch:' + r.id] });
     else if (r.why === 'silent' && ['failing', 'held', 'fixing', 'waiting'].includes(r.state)) add('warn', `${r.name} is running but not answering`, `${r.url} · ${line}`,
       r.state === 'held' ? 'Auto-fix is paused or switched off for it, so restart it yourself or switch it back on in Settings.' : 'Nothing to do yet: Burrow is dealing with it and will say if that does not help.', { ...go, keys: ['watch:' + r.id] });
+    else if (r.cannot && r.state !== 'missing') add('warn', `Burrow is not allowed to fix ${r.name} yet`, r.cannot,
+      'Burrow asks again every ten minutes and this goes away once it may. To see it at once, press Test permission under Settings → Auto-fix.', { view: 'settings', keys: ['watchperm:' + r.id] });
     else if (r.state === 'missing') add('warn', `${r.name} is watched but is no longer on ${r.host}`, line,
       'If it was renamed or removed, take it off the list under Settings → Auto-fix.', { view: 'settings', keys: ['watch:' + r.id] });
   }
@@ -998,11 +1000,17 @@ function watchCard() {
   const say = (ok, message) => { st.watchMsg = { ok, message }; renderSettings(); };
   const change = async (r, what) => { try { await api('POST', 'api/watch/change', { id: r.id, what }); st.watchMsg = null; await refresh(); } catch (e) { alert(e.message); } renderSettings(); };
   const row = (r) => {
-    const [cls, line] = watchLine(r, W.paused);
+    const [was, line] = watchLine(r, W.paused), cls = r.cannot && was === 'ok' ? 'warn' : was;
     return h('div', { class: 'src-card watch-row' }, dot(cls),
       h('div', { class: 'grow' }, h('div', { class: 'nm' }, r.name, h('span', { class: 'chip' }, r.host)),
         h('div', { class: 'sm' }, `Started again if it stays stopped for ${mins(r.after * 60)}` + (r.url ? `, restarted if ${r.url} stops answering for that long` : '')),
-        h('div', { class: 'sm' + (cls === 'bad' ? ' err' : '') }, line)),
+        h('div', { class: 'sm' + (cls === 'bad' ? ' err' : '') }, line),
+        r.cannot ? h('div', { class: 'sm err' }, 'Burrow could not fix it yet. ' + r.cannot)
+          : st.watchOk === r.id ? h('div', { class: 'sm', style: 'color:var(--green)' }, 'Checked just now: Burrow is allowed to start and stop it.') : null),
+      r.cannot || r.platform === 'proxmox' ? h('button', { class: 'ghost', title: 'Ask whether Burrow\'s login may start and stop it. Changes nothing.', onclick: async () => {
+        try { const a = await api('POST', 'api/watch/change', { id: r.id, what: 'check' }); st.watchOk = a.cannot ? null : r.id; await refresh(); } catch (e) { alert(e.message); }
+        renderSettings();
+      } }, 'Test permission') : null,
       r.state === 'gave_up' ? h('button', { class: 'ghost', onclick: () => change(r, 'retry') }, 'Try again') : null,
       h('button', { class: 'ghost', onclick: () => { st.wf = { id: r.id, url: r.url, after: r.after }; st.watchMsg = null; renderSettings(); } }, 'Edit'),
       h('button', { class: 'ghost', onclick: () => change(r, r.on === false ? 'on' : 'off') }, r.on === false ? 'Switch on' : 'Switch off'),
