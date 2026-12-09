@@ -746,7 +746,11 @@ function findIssues() {
           `Start ${part.length === 1 ? 'it' : 'them'} from ${name}. If ${part.length === 1 ? 'it is' : 'they are'} meant to be off, mute this.`, { node: n.id, keys: part.map((g) => g.key) });
       }
       for (const w of p.workloads) {
-        if (statusClass(w.status) === 'warn') add('warn', `${w.name} is ${w.status}`, `${TYPE[w.type] || w.type} on ${n.name}` + (alias(w) ? ` · ${alias(w)}` : ''),
+        if (w.trouble) add('bad', w.trouble.what === 'restarting' ? `${w.name} keeps restarting` : `${w.name} is failing its health check`,
+          `${TYPE[w.type] || w.type} on ${n.name} · ` + (w.trouble.what === 'restarting' ? `it has started ${w.trouble.times} times in the last 15 minutes` : `unhealthy for ${fmtAgo(w.trouble.since)}`),
+          w.trouble.what === 'restarting' ? 'It starts, fails and is started again. The last lines of its log usually say why.' : 'It is running, but its own check says it is not working. Its log usually says why.',
+          { node: n.id, keys: [`trouble:${n.id}:${w.name}`], link: w.logs });
+        else if (statusClass(w.status) === 'warn') add('warn', `${w.name} is ${w.status}`, `${TYPE[w.type] || w.type} on ${n.name}` + (alias(w) ? ` · ${alias(w)}` : ''),
           'Open its host to look at it.', { node: n.id, keys: [`state:${n.id}:${w.name}`] });
         if (w.dup_mac && !macs.has(w.dup_mac.mac)) {   // one entry per shared address, not one per guest
           macs.add(w.dup_mac.mac);
@@ -806,6 +810,7 @@ function renderIssues() {
     h('div', { class: 'btns' },
       i.node ? h('button', { class: 'ghost', onclick: () => select(i.node, true) }, 'Show on map')
         : i.view ? h('button', { class: 'ghost', onclick: () => setView(i.view) }, 'Open Settings') : null,
+      i.link ? h('a', { class: 'ghost', href: i.link, target: '_blank', rel: 'noopener' }, 'Open its log') : null,
       i.keys && i.sev !== 'info' ? h('button', { class: 'ghost', title: i.muted ? 'Count this as an issue again' : 'Hide this and send no messages about it', onclick: () => setMuted(i, !i.muted) }, i.muted ? 'Unmute' : 'Mute') : null));
   const events = [...(S.events || [])].reverse();
   $('#issview .wrap').replaceChildren(...[
@@ -820,8 +825,8 @@ function renderIssues() {
         catch (e) { alert(/sign in/i.test(e.message) ? 'Sign in under Settings first, then clear it here.' : e.message); }
       } }, 'Clear') : null),
     h('div', { class: 'card' }, events.length
-      ? events.map((e) => h('div', { class: 'event' }, dot(['offline', 'source_down', 'workload_down', 'fix_failed'].includes(e.kind) ? 'bad' : 'ok'),
-        h('span', { class: 'when' }, fmtWhen(e.t)), /^fix/.test(e.kind) ? h('span', {}, e.detail) : e.kind === 'wan_ip' ? h('span', {}, h('b', {}, e.name), ` public address changed: ${e.detail}`)
+      ? events.map((e) => h('div', { class: 'event' }, dot(['offline', 'source_down', 'workload_down', 'fix_failed', 'trouble'].includes(e.kind) ? 'bad' : 'ok'),
+        h('span', { class: 'when' }, fmtWhen(e.t)), /^fix|^trouble$/.test(e.kind) ? h('span', {}, e.detail) : e.kind === 'wan_ip' ? h('span', {}, h('b', {}, e.name), ` public address changed: ${e.detail}`)
           : /^workload_/.test(e.kind) ? h('span', {}, h('b', {}, e.detail), ` ${e.kind === 'workload_down' ? 'stopped' : 'running again'} on ${e.name}`)
           : h('span', {}, h('b', {}, e.name || e.ip || e.id), ' ' + (EVENT[e.kind] || e.kind) + (e.ip && e.name ? ` (${e.ip})` : ''))))
       : h('div', { class: 'sm' }, 'Nothing has changed since Burrow started keeping track.'))].flat(3).filter(Boolean));

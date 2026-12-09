@@ -174,6 +174,15 @@ class History:
                     rec["seen"] = int(now)
                     if not running and rec.get("stopped"):
                         w["stopped_at"] = rec["stopped"]
+                    what = (w.get("trouble") or {}).get("what")
+                    if what != rec.get("trouble"):
+                        if what:
+                            rec["trouble"] = what
+                            self._event(out, now, "trouble", f"trouble:{n['id']}:{w.get('name')}", n.get("name"), n.get("ip"),
+                                        f"{w.get('name')} on {n.get('name')} " + ("keeps restarting" if what == "restarting" else "is failing its health check"))
+                        else:
+                            rec.pop("trouble", None)
+                        self.dirty = True
             if down:
                 self._event(out, now, "workload_down", "wl:" + n["id"], n.get("name"), n.get("ip"), _names(down))
             if up:
@@ -193,7 +202,7 @@ WORDS = {"offline": "went offline", "online": "is back online", "new": "is new o
 
 
 def sentence(e):
-    if e["kind"].startswith("fix"):
+    if e["kind"].startswith("fix") or e["kind"] == "trouble":
         return e.get("detail")
     if e["kind"] in ("workload_down", "workload_up"):
         return f"{e.get('detail')} {'stopped' if e['kind'] == 'workload_down' else 'running again'} on {e.get('name')}"

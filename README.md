@@ -114,6 +114,10 @@ or a new device appears. A Home Assistant automation with a Webhook trigger can 
 phone. Something that goes down is only reported once it has stayed down for a few minutes
 (two by default); if it is back sooner, nothing is sent.
 
+A container that **keeps restarting** (three starts within fifteen minutes) or whose **health check
+has been failing** for five minutes gets an issue card with a link to its log in Portainer, and one
+message. Between crashes such a container counts as running, so it would never show as stopped.
+
 A **second address** is used when the first cannot be reached, so the news that Home Assistant is
 down does not have to travel through Home Assistant. It gets the message as plain text with the
 title in a `Title` header, which is what [ntfy](https://ntfy.sh) takes: pick a long topic name

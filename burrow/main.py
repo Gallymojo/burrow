@@ -245,7 +245,7 @@ async def notify(events, url=None, url2=None):
     if not testing:
         url, url2 = store.data.get("webhook"), store.data.get("webhook2")
     wanted = store.data.get("notify") or ["offline", "online", "source_down", "source_up", "new", "workload_down", "workload_up", "wan_ip"]
-    events = [e for e in events if e["kind"] in wanted or e["kind"] == "test" or e["kind"].startswith("fix")]
+    events = [e for e in events if e["kind"] in wanted or e["kind"] in ("test", "trouble") or e["kind"].startswith("fix")]
     if not (url or url2) or not events:
         return None
     lines = [e["detail"] if e["kind"] == "test" else sentence(e) for e in events]
