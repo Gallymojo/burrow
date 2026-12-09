@@ -101,6 +101,15 @@ class Store:
         except OSError:
             pass
 
+    def delete_backup(self, name):
+        if name not in self.list_backups():
+            return False
+        try:
+            os.remove(os.path.join(self.backups, name))
+            return True
+        except OSError:
+            return False
+
     def read_backup(self, name):
         if name not in self.list_backups():
             return None

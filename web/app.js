@@ -810,7 +810,7 @@ function renderIssues() {
     h('div', { class: 'btns' },
       i.node ? h('button', { class: 'ghost', onclick: () => select(i.node, true) }, 'Show on map')
         : i.view ? h('button', { class: 'ghost', onclick: () => setView(i.view) }, 'Open Settings') : null,
-      i.link ? h('a', { class: 'ghost', href: i.link, target: '_blank', rel: 'noopener' }, 'Open its log') : null,
+      i.link ? h('a', { class: 'ghost btn', href: i.link, target: '_blank', rel: 'noopener' }, 'Open its log') : null,
       i.keys && i.sev !== 'info' ? h('button', { class: 'ghost', title: i.muted ? 'Count this as an issue again' : 'Hide this and send no messages about it', onclick: () => setMuted(i, !i.muted) }, i.muted ? 'Unmute' : 'Mute') : null));
   const events = [...(S.events || [])].reverse();
   $('#issview .wrap').replaceChildren(...[
@@ -1143,12 +1143,17 @@ function backupCard() {
     h('p', { class: 'sm' }, 'The backup file holds every source and its saved login in readable form. Keep it somewhere private.'),
     h('div', { class: 'actions' }, h('a', { class: 'ghost btn', href: 'api/backup', download: '' }, 'Download backup'),
       h('button', { class: 'ghost', onclick: () => pick.click() }, 'Restore from a backup…'), pick),
-    ...((st.data.backups || []).length ? [h('p', { class: 'sm', style: 'margin-top:14px' }, 'Burrow also keeps the settings as they were before each change (the last ten, at most one every ten minutes). Going back to one leaves the passwords as they are now.'),
+    ...((st.data.backups || []).length ? [h('p', { class: 'sm', style: 'margin-top:14px' }, 'Burrow also keeps the settings as they were before each change (the last ten, at most one every ten minutes). Going back to one leaves the passwords as they are now. A downloaded copy holds the saved logins, like the backup file.'),
       ...st.data.backups.map((b) => h('div', { class: 'event' }, h('span', { class: 'when', style: 'width:150px' }, fmtWhen(b.t)), h('span', { style: 'flex:1' }, `as it was ${fmtAgo(b.t)} ago`),
         h('button', { class: 'lnk', onclick: async () => {
           if (!confirm(`Go back to the settings from ${fmtWhen(b.t)}?`)) return;
           try { await api('POST', 'api/backups/restore', { name: b.name }); st.hook = null; st.lim = null; await openSettings(); refresh(); } catch (e) { alert(e.message); }
-        } }, 'Go back to this')))].flat() : []));
+        } }, 'Go back to this'),
+        h('a', { class: 'lnk', href: 'api/backups/download?name=' + encodeURIComponent(b.name), download: b.name }, 'Download'),
+        h('button', { class: 'lnk', onclick: async () => {
+          if (!confirm(`Delete the copy from ${fmtWhen(b.t)}? This cannot be undone.`)) return;
+          try { const r = await api('POST', 'api/backups/delete', { name: b.name }); st.data.backups = r.backups; renderSettings(); } catch (e) { alert(e.message); }
+        } }, 'Delete')))].flat() : []));
 }
 // Suggestions for sources: the server goes through the networks in the background and this draws how far it is.
 let scanTimer = null;

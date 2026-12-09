@@ -729,6 +729,25 @@ def backup_list():
 RESTORED = ("sources", "interval", "links", "dismissed", "webhook", "webhook2", "notify", "notify_after", "limits", "muted", "private", "names", "webcheck", "watch", "watch_paused")
 
 
+@app.get("/api/backups/download")
+async def download_kept(request: Request, name: str = ""):
+    """One of the copies Burrow keeps by itself, as a file. Like the backup, it holds the saved logins."""
+    require_admin(request)
+    old = store.read_backup(name)
+    if not isinstance(old, dict):
+        raise HTTPException(404, "That copy can no longer be read.")
+    return Response(json.dumps(old, indent=1), media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/api/backups/delete")
+async def delete_kept(request: Request, body: dict = Body(...)):
+    require_admin(request)
+    if not store.delete_backup(str(body.get("name") or "")):
+        raise HTTPException(404, "That copy is no longer there.")
+    return {"ok": True, "backups": backup_list()}
+
+
 @app.post("/api/backups/restore")
 async def restore_kept(request: Request, body: dict = Body(...)):
     """Goes back to one of the copies Burrow keeps by itself. Passwords stay as they are now."""
