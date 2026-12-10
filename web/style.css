@@ -280,6 +280,14 @@ table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
 .sumrow.top { grid-template-columns: minmax(0, 1fr) 118px 118px; }
 @media (max-width: 640px) {
   .sumrow, .sumrow.top { grid-template-columns: repeat(3, minmax(0, 1fr)); } .sumrow .who { grid-column: 1 / -1; }
-  .sumrow.head { display: none; } .sumrow.head + .sumrow { border-top: 0; padding-top: 0; } .sumrow.top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sumrow.head { display: block; padding-left: 0; } .sumrow.head span:not(:first-child) { display: none; } .sumrow.top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sumrow .bar[data-l]::before { content: attr(data-l) " "; position: relative; color: var(--muted); }
+}
+.sumrow[data-id] { grid-template-columns: 16px minmax(0, 1fr) repeat(3, 118px); }
+.sumgrip { cursor: grab; color: var(--grey); touch-action: none; user-select: none; text-align: center; font-size: 15px; line-height: 1; }
+.sumgrip:hover { color: var(--text); } .sumrow.dragging { background: var(--surface2); box-shadow: 0 0 0 6px var(--surface2); border-radius: 4px; position: relative; z-index: 1; } .sumrow.dragging .sumgrip { cursor: grabbing; }
+.sumrow.head { padding-left: 26px; }
+@media (max-width: 640px) {
+  .sumrow[data-id] { grid-template-columns: 16px repeat(3, minmax(0, 1fr)); } .sumrow[data-id] .who { grid-column: 2 / -1; }
+  .sumrow[data-id] .who + .bar { grid-column: 2; }
 }

@@ -849,7 +849,28 @@ function machineStats(n) {
     guests: ws.length ? `${ws.filter((w) => w.status === 'running').length} of ${ws.length} running` : null,
   };
 }
+// The order you dragged the machines into, kept in this browser; machines not in it follow, fullest first.
+let sumOrder = (() => { try { return JSON.parse(store('sumorder') || '[]'); } catch (e) { return []; } })();
+let sumDrag = null;   // the row being dragged
+function startSumDrag(e, row) {
+  e.preventDefault();
+  const grip = e.currentTarget;
+  try { grip.setPointerCapture(e.pointerId); } catch (err) { /* still works while the pointer stays on the handle */ }
+  sumDrag = row; row.classList.add('dragging');
+  grip.onpointermove = (ev) => {
+    const over = [...row.parentNode.querySelectorAll('.sumrow[data-id]')].find((r) => { const b = r.getBoundingClientRect(); return r !== row && ev.clientY >= b.top && ev.clientY <= b.bottom; });
+    if (!over) return;
+    const b = over.getBoundingClientRect();
+    over.parentNode.insertBefore(row, ev.clientY > b.top + b.height / 2 ? over.nextSibling : over);
+  };
+  grip.onpointerup = grip.onpointercancel = () => {
+    sumOrder = [...row.parentNode.querySelectorAll('.sumrow[data-id]')].map((r) => r.dataset.id);
+    store('sumorder', JSON.stringify(sumOrder));
+    sumDrag = null; render();
+  };
+}
 function renderSummary() {
+  if (sumDrag) return;   // never redraws under a row being dragged
   const real = live(), worst = real.some((i) => i.sev === 'bad') ? 'bad' : real.length ? 'warn' : '';
   const devices = S.nodes.filter((n) => n.kind !== 'group'), all = S.nodes.flatMap(workloads);
   const running = (t) => { const ws = all.filter((w) => w.type === t); return ws.length ? `${ws.filter((w) => w.status === 'running').length} of ${ws.length}` : null; };
@@ -857,6 +878,9 @@ function renderSummary() {
   const hi = (v) => (v == null || isNaN(v) ? -1 : v);
   const machines = devices.map((n) => [n, machineStats(n)]).filter(([, m]) => m)
     .sort((a, b) => Math.max(hi(b[1].cpu), hi(b[1].mem), hi(b[1].disk)) - Math.max(hi(a[1].cpu), hi(a[1].mem), hi(a[1].disk)) || a[0].name.localeCompare(b[0].name));
+  const at = (n) => { const i = sumOrder.indexOf(n.id); return i < 0 ? Infinity : i; };
+  if (sumOrder.length) machines.sort((a, b) => { const x = at(a[0]), y = at(b[0]); return x === y ? 0 : x - y; });
+  const mine = machines.some(([n]) => sumOrder.includes(n.id));
   const cell = (v, text, label) => { const b = bar(v, text); b.dataset.l = label; return b; };
   const who = (cls, name, sub, go) => h('div', { class: 'who' }, dot(cls),
     h('div', {}, h('div', { class: 'nm' }, go ? h('button', { class: 'lnk', style: 'font-weight:600;color:inherit', title: 'Show on map', onclick: go }, name) : name), h('div', { class: 'sm', title: sub }, sub)));
@@ -877,10 +901,11 @@ function renderSummary() {
     real.length > 3 ? h('div', { class: 'sm', style: 'margin:0 0 10px 4px' }, `and ${real.length - 3} more under Issues`) : null,
     h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Machines')),
     machines.length ? h('div', { class: 'card' },
-      h('div', { class: 'sumrow head' }, h('span', {}, 'Fullest first'), h('span', {}, 'CPU'), h('span', {}, 'Memory'), h('span', {}, 'Disk')),
-      machines.map(([node, m]) => h('div', { class: 'sumrow' },
+      h('div', { class: 'sumrow head' }, h('span', {}, mine ? ['Your order · ', h('button', { class: 'lnk', title: 'Back to fullest first', onclick: () => { sumOrder = []; store('sumorder', '[]'); render(); } }, 'Reset')] : 'Fullest first · drag ⠿ to reorder'), h('span', {}, 'CPU'), h('span', {}, 'Memory'), h('span', {}, 'Disk')),
+      machines.map(([node, m]) => { const row = h('div', { class: 'sumrow' },
+        h('span', { class: 'sumgrip', title: 'Drag to reorder', onpointerdown: (e) => startSumDrag(e, row) }, '⠿'),
         who(m.off || node.online === false ? 'bad' : issueBy.get(node.id) || 'ok', node.name, [m.type, m.guests, m.up ? 'up ' + m.up : null].filter(Boolean).join(' · '), () => select(node.id, true)),
-        cell(m.cpu, undefined, 'CPU'), cell(m.mem, m.memText, m.byContainers ? 'Containers' : 'Mem'), cell(m.disk, m.diskText, 'Disk'))),
+        cell(m.cpu, undefined, 'CPU'), cell(m.mem, m.memText, m.byContainers ? 'Containers' : 'Mem'), cell(m.disk, m.diskText, 'Disk')); row.dataset.id = node.id; return row; }),
       machines.some(([, m]) => m.byContainers) ? h('div', { class: 'sm', style: 'margin-top:10px;white-space:normal' }, 'For a Docker host, memory is what its containers use, and Docker does not report how full the disk is.') : null)
       : h('div', { class: 'card empty' }, 'Add a Proxmox, Portainer, Synology or pfSense source in Settings to see how busy each machine is.'),
     heavy.length ? [h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Using the most memory')),

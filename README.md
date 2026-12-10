@@ -56,7 +56,7 @@ system may notice it as a port scan.
 - **Map**: the network as a tree. Devices with an issue get a red or amber ring.
 - **Summary**: the short version on one page. Whether anything needs attention, one line per machine
   with its CPU, memory and disk (fullest first), the five guests using the most memory, and what
-  changed in the last 24 hours. Add `#summary` to the address to open Burrow on this tab.
+  changed in the last 24 hours. Drag a machine by its handle to put the list in your own order. Add `#summary` to the address to open Burrow on this tab.
 - **Workloads**: every VM, LXC and container. Columns can be resized and hidden.
 - **Devices**: every device by IP address. Click a heading to sort, drag it to move the column,
   drag its edge to resize, hide columns from the Columns menu, and export what is shown as CSV.
