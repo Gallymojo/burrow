@@ -149,8 +149,8 @@ body.colresize { cursor: col-resize; user-select: none; }
 .empty { padding: 40px; text-align: center; color: var(--muted); }
 
 /* ---------- settings ---------- */
-#setview, #issview { overflow: auto; padding: 24px 14px; }
-#setview .wrap, #issview .wrap { max-width: 720px; margin: 0 auto; }
+#setview, #issview, #sumview { overflow: auto; padding: 24px 14px; }
+#setview .wrap, #issview .wrap, #sumview .wrap { max-width: 720px; margin: 0 auto; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 10px; }
 .card h2, .set-h h2 { margin: 0 0 4px; font-size: 17px; }
 .card.narrow { max-width: 380px; margin: 40px auto; display: flex; flex-direction: column; gap: 10px; }
@@ -243,7 +243,7 @@ table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
   #toolbar { left: 8px; right: 8px; flex-wrap: wrap; gap: 6px 10px; } #toolbar .legend { display: none; }
   #panel { top: auto; left: 0; right: 0; bottom: 0; width: auto; height: 62%; border-left: 0; border-top: 1px solid var(--line); border-radius: 14px 14px 0 0; padding: 12px; }
   .facts, .hoststats { grid-template-columns: 1fr; } .facts div:last-child:nth-child(odd) { grid-column: auto; }
-  #wlview, #devview, #setview, #issview { padding: 10px 8px; }
+  #wlview, #devview, #setview, #issview, #sumview { padding: 10px 8px; }
   #wlbar, #devbar { flex-wrap: wrap; } #devq { width: 100%; }
   .issue { flex-wrap: wrap; } .issue .btns { flex-direction: row; width: 100%; padding-left: 22px; }
   .event { flex-wrap: wrap; gap: 2px 8px; } .event .when { width: auto; }
@@ -267,3 +267,19 @@ table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
 .port.picked { outline: 2px solid var(--text); outline-offset: 1px; }
 .fold { width: 22px; height: 22px; margin: -2px 4px -2px -4px; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text); cursor: pointer; font-size: 17px; line-height: 1; vertical-align: -1px; } .fold:hover { background: var(--line); color: var(--text); }
 .watch-row { flex-wrap: wrap; padding: 10px 0; border-top: 1px solid var(--line); } .watch-row .grow { min-width: 220px; }
+
+/* summary */
+.sumhead { display: flex; gap: 12px; align-items: center; border-left: 4px solid var(--green); }
+.sumhead.warn { border-left-color: var(--amber); } .sumhead.bad { border-left-color: var(--red); }
+.sumhead h2 { margin: 0 0 2px; }
+.sumrow { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 118px); gap: 10px; align-items: center; padding: 9px 0; border-top: 1px solid var(--line); }
+.sumrow:first-child { border-top: 0; padding-top: 0; } .sumrow:last-child { padding-bottom: 0; }
+.sumrow.head { font-size: 11px; color: var(--muted); padding-bottom: 4px; } .sumrow.head span { text-align: center; } .sumrow.head span:first-child { text-align: left; }
+.sumrow .who { display: flex; gap: 9px; align-items: center; min-width: 0; } .sumrow .who > div { min-width: 0; }
+.sumrow .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sumrow .sm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sumrow.top { grid-template-columns: minmax(0, 1fr) 118px 118px; }
+@media (max-width: 640px) {
+  .sumrow, .sumrow.top { grid-template-columns: repeat(3, minmax(0, 1fr)); } .sumrow .who { grid-column: 1 / -1; }
+  .sumrow.head { display: none; } .sumrow.head + .sumrow { border-top: 0; padding-top: 0; } .sumrow.top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sumrow .bar[data-l]::before { content: attr(data-l) " "; position: relative; color: var(--muted); }
+}

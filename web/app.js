@@ -832,6 +832,67 @@ function renderIssues() {
       : h('div', { class: 'sm' }, 'Nothing has changed since Burrow started keeping track.'))].flat(3).filter(Boolean));
 }
 
+// ---------- summary ----------
+// One line per machine, from what the sources already report: the fullest of its three bars decides the order.
+function machineStats(n) {
+  const pf = n.meta && n.meta.pf;
+  if (pf) return { cpu: pf.cpu, mem: pf.mem, disk: pf.disk, type: 'pfSense', up: n.meta.uptime_text };
+  const ps = n.platforms.filter((p) => p.stats);
+  if (!ps.length) return null;
+  const own = ps.find((p) => p.platform !== 'docker') || ps[0], st = own.stats;   // Docker only knows what its containers use
+  const ws = workloads(n);
+  return {
+    cpu: st.cpu, mem: memPct(st), memText: memLabel(st), byContainers: own.platform === 'docker',
+    disk: pct(st.disk_used, st.disk_max), diskText: st.disk_max ? `${fmtBytes(st.disk_used || 0)} / ${fmtBytes(st.disk_max)}` : undefined,
+    type: ps.map((p) => PLATFORM[p.platform] || p.platform).join(', '), up: fmtUptime(st.uptime),
+    off: ps.every((p) => p.stats.online === false),
+    guests: ws.length ? `${ws.filter((w) => w.status === 'running').length} of ${ws.length} running` : null,
+  };
+}
+function renderSummary() {
+  const real = live(), worst = real.some((i) => i.sev === 'bad') ? 'bad' : real.length ? 'warn' : '';
+  const devices = S.nodes.filter((n) => n.kind !== 'group'), all = S.nodes.flatMap(workloads);
+  const running = (t) => { const ws = all.filter((w) => w.type === t); return ws.length ? `${ws.filter((w) => w.status === 'running').length} of ${ws.length}` : null; };
+  const guests = [[running('vm'), 'VMs'], [running('lxc'), 'LXC'], [running('container'), 'containers']].filter(([v]) => v).map(([v, l]) => `${v} ${l} running`);
+  const hi = (v) => (v == null || isNaN(v) ? -1 : v);
+  const machines = devices.map((n) => [n, machineStats(n)]).filter(([, m]) => m)
+    .sort((a, b) => Math.max(hi(b[1].cpu), hi(b[1].mem), hi(b[1].disk)) - Math.max(hi(a[1].cpu), hi(a[1].mem), hi(a[1].disk)) || a[0].name.localeCompare(b[0].name));
+  const cell = (v, text, label) => { const b = bar(v, text); b.dataset.l = label; return b; };
+  const who = (cls, name, sub, go) => h('div', { class: 'who' }, dot(cls),
+    h('div', {}, h('div', { class: 'nm' }, go ? h('button', { class: 'lnk', style: 'font-weight:600;color:inherit', title: 'Show on map', onclick: go }, name) : name), h('div', { class: 'sm', title: sub }, sub)));
+  const heavy = S.nodes.flatMap((n) => n.platforms.flatMap((p) => p.workloads.filter((w) => w.status === 'running' && w.mem_used).map((w) => [w, p, n])))
+    .sort((a, b) => b[0].mem_used - a[0].mem_used).slice(0, 5);
+  const day = (S.events || []).filter((e) => e.t > Date.now() / 1000 - 86400), n = (re) => day.filter((e) => re.test(e.kind)).length;
+  const said = [[n(/^offline$/), 'device went offline', 'devices went offline'], [n(/^workload_down$/), 'guest or container stopped', 'guests or containers stopped'],
+    [n(/^trouble$/), 'container kept failing', 'containers kept failing'], [n(/^source_down$/), 'source stopped answering', 'sources stopped answering'],
+    [n(/^fix(?!_failed)/), 'fixed by Burrow', 'fixed by Burrow'], [n(/^fix_failed$/), 'fix did not work', 'fixes did not work'], [n(/^new$/), 'new device', 'new devices']]
+    .filter(([c]) => c).map(([c, one, many]) => `${c} ${c === 1 ? one : many}`);
+  if (!S.generated) return $('#sumview .wrap').replaceChildren(h('div', { class: 'card empty' }, 'Loading…'));
+  $('#sumview .wrap').replaceChildren(...[
+    h('div', { class: 'card sumhead ' + worst },
+      h('div', { class: 'grow' }, h('h2', {}, real.length ? `${real.length} ${real.length === 1 ? 'thing needs' : 'things need'} attention` : 'Everything looks fine'),
+        h('div', { class: 'sm' }, [`${devices.filter((d) => d.online !== false).length} of ${devices.length} devices online`, ...guests].join(' · '))),
+      real.length ? h('button', { class: 'ghost', onclick: () => setView('issues') }, 'See what') : null),
+    real.slice(0, 3).map((i) => h('div', { class: 'card issue ' + i.sev }, dot(i.sev), h('div', { class: 'grow' }, h('div', { class: 'nm' }, i.title), h('div', { class: 'sm' }, i.detail)))),
+    real.length > 3 ? h('div', { class: 'sm', style: 'margin:0 0 10px 4px' }, `and ${real.length - 3} more under Issues`) : null,
+    h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Machines')),
+    machines.length ? h('div', { class: 'card' },
+      h('div', { class: 'sumrow head' }, h('span', {}, 'Fullest first'), h('span', {}, 'CPU'), h('span', {}, 'Memory'), h('span', {}, 'Disk')),
+      machines.map(([node, m]) => h('div', { class: 'sumrow' },
+        who(m.off || node.online === false ? 'bad' : issueBy.get(node.id) || 'ok', node.name, [m.type, m.guests, m.up ? 'up ' + m.up : null].filter(Boolean).join(' · '), () => select(node.id, true)),
+        cell(m.cpu, undefined, 'CPU'), cell(m.mem, m.memText, m.byContainers ? 'Containers' : 'Mem'), cell(m.disk, m.diskText, 'Disk'))),
+      machines.some(([, m]) => m.byContainers) ? h('div', { class: 'sm', style: 'margin-top:10px;white-space:normal' }, 'For a Docker host, memory is what its containers use, and Docker does not report how full the disk is.') : null)
+      : h('div', { class: 'card empty' }, 'Add a Proxmox, Portainer, Synology or pfSense source in Settings to see how busy each machine is.'),
+    heavy.length ? [h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Using the most memory')),
+      h('div', { class: 'card' }, heavy.map(([w, p]) => h('div', { class: 'sumrow top' },
+        who(w.trouble ? 'warn' : 'ok', w.name, `${TYPE[w.type] || w.type} on ${p.name}`, w.node_id && byId.has(w.node_id) ? () => select(w.node_id, true) : null),
+        cell(w.cpu, undefined, 'CPU'), h('div', { class: 'bar none', style: 'color:var(--text)' }, fmtBytes(w.mem_used)))))] : null,
+    h('div', { class: 'set-h', style: 'margin-top:22px' }, h('h2', {}, 'Last 24 hours')),
+    h('div', { class: 'card' }, h('div', {}, said.length ? said.join(' · ') : 'Quiet: nothing went offline or stopped.'),
+      said.length ? h('button', { class: 'lnk', style: 'margin-top:6px', onclick: () => setView('issues') }, 'See each change →') : null),
+  ].flat(3).filter(Boolean));
+}
+
 // ---------- header ----------
 let summaryWas = '';
 function renderHeader() {
@@ -862,11 +923,12 @@ function render() {
   else if (ui.view === 'workloads') renderWorkloads();
   else if (ui.view === 'devices') renderDevices();
   else if (ui.view === 'issues') renderIssues();
+  else if (ui.view === 'summary') renderSummary();
   else if (st.mode === 'list' && st.auth && st.auth.authed && st.data && !typing()) renderSettings();   // keeps the status dots live; never redraws an open form
 }
 function setView(v) {
   ui.view = v;
-  $('#mapview').hidden = v !== 'map'; $('#wlview').hidden = v !== 'workloads'; $('#devview').hidden = v !== 'devices'; $('#issview').hidden = v !== 'issues'; $('#setview').hidden = v !== 'settings';
+  $('#mapview').hidden = v !== 'map'; $('#wlview').hidden = v !== 'workloads'; $('#devview').hidden = v !== 'devices'; $('#issview').hidden = v !== 'issues'; $('#sumview').hidden = v !== 'summary'; $('#setview').hidden = v !== 'settings';
   if (v === 'settings') openSettings();
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   render();
@@ -1287,6 +1349,7 @@ function sourceForm() {
 
 // ---------- events ----------
 $('#tabs').addEventListener('click', (e) => e.target.dataset.view && setView(e.target.dataset.view));
+if (document.querySelector(`#tabs button[data-view="${location.hash.slice(1)}"]`)) setView(location.hash.slice(1));   // a bookmark such as /#summary opens on that tab
 $('#search').addEventListener('input', (e) => { ui.q = e.target.value; render(); });
 $('#search').addEventListener('keydown', (e) => {
   if (e.key !== 'Enter' || ui.view !== 'map') return;
