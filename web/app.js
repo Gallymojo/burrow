@@ -853,21 +853,24 @@ function machineStats(n) {
 let sumOrder = (() => { try { return JSON.parse(store('sumorder') || '[]'); } catch (e) { return []; } })();
 let sumDrag = null;   // the row being dragged
 function startSumDrag(e, row) {
+  if (sumDrag || (e.button != null && e.button > 0)) return;
   e.preventDefault();
-  const grip = e.currentTarget;
-  try { grip.setPointerCapture(e.pointerId); } catch (err) { /* still works while the pointer stays on the handle */ }
-  sumDrag = row; row.classList.add('dragging');
-  grip.onpointermove = (ev) => {
+  sumDrag = row; row.classList.add('dragging'); document.body.classList.add('sumdragging');
+  // Listens on the whole page: moving the row in the list would drop a capture held by its handle.
+  const move = (ev) => {
     const over = [...row.parentNode.querySelectorAll('.sumrow[data-id]')].find((r) => { const b = r.getBoundingClientRect(); return r !== row && ev.clientY >= b.top && ev.clientY <= b.bottom; });
     if (!over) return;
     const b = over.getBoundingClientRect();
     over.parentNode.insertBefore(row, ev.clientY > b.top + b.height / 2 ? over.nextSibling : over);
   };
-  grip.onpointerup = grip.onpointercancel = () => {
+  const end = () => {
+    document.removeEventListener('pointermove', move); document.removeEventListener('pointerup', end); document.removeEventListener('pointercancel', end);
+    document.body.classList.remove('sumdragging');
     sumOrder = [...row.parentNode.querySelectorAll('.sumrow[data-id]')].map((r) => r.dataset.id);
     store('sumorder', JSON.stringify(sumOrder));
     sumDrag = null; render();
   };
+  document.addEventListener('pointermove', move); document.addEventListener('pointerup', end); document.addEventListener('pointercancel', end);
 }
 function renderSummary() {
   if (sumDrag) return;   // never redraws under a row being dragged
