@@ -155,9 +155,10 @@ async def run_once(collector):
 
 
 async def close(collector):
-    client = getattr(collector, "client", None)
-    if client is not None:
-        await client.aclose()
+    for attr in ("client", "plain"):
+        client = getattr(collector, attr, None)
+        if client is not None:
+            await client.aclose()
 
 
 class Poller:

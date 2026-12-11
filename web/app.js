@@ -711,6 +711,10 @@ function findIssues() {
   }
   for (const n of S.nodes) {
     if (n.kind === 'group') continue;
+    for (const p of n.platforms || []) {
+      if (p.stats && p.stats.temp >= HOT) add('warn', `${n.name} is overheating`, `Its processor is at ${p.stats.temp} °C. Around this point it slows itself down to cool off.`,
+        'Check its fan and vents, and what is keeping it busy.', { node: n.id, keys: ['temp:' + n.id] });
+    }
     if (!n.online) add('bad', `${n.name} is offline`, [KIND[n.kind] || n.kind, n.ip, n.since ? 'for ' + fmtAgo(n.since) : null].filter(Boolean).join(' · '),
       'Check its power and cable. If it is meant to be off, mute this.', { node: n.id, keys: ['offline:' + n.id] });
     if (n.meta && n.meta.pf) {
@@ -835,6 +839,7 @@ function renderIssues() {
 
 // ---------- summary ----------
 // One line per machine, from what the sources already report: the fullest of its three bars decides the order.
+const HOT = 85;   // °C: about where a small computer starts slowing itself down
 function machineStats(n) {
   const pf = n.meta && n.meta.pf;
   if (pf) return { cpu: pf.cpu, mem: pf.mem, disk: pf.disk, type: 'pfSense', up: n.meta.uptime_text };
@@ -842,7 +847,12 @@ function machineStats(n) {
   if (!ps.length) return null;
   const own = ps.find((p) => p.platform !== 'docker') || ps[0], st = own.stats;   // Docker only knows what its containers use
   const ws = workloads(n);
+  // A virtual machine has no sensor of its own: it is as hot as the host it runs on.
+  const host = n.hosted_on && S.nodes.find((x) => x.id === n.hosted_on.node_id);
+  const hostTemp = host && (host.platforms.find((p) => p.stats && p.stats.temp != null) || {}).stats;
+  const tempOwn = (ps.find((p) => p.stats.temp != null) || {}).stats;
   return {
+    temp: tempOwn ? `${tempOwn.temp} °C` : hostTemp ? `${hostTemp.temp} °C on ${host.name}` : null, hot: (tempOwn || hostTemp || {}).temp >= HOT,
     cpu: st.cpu, mem: memPct(st), memText: memLabel(st), byContainers: own.platform === 'docker',
     disk: pct(st.disk_used, st.disk_max), diskText: st.disk_max ? `${fmtBytes(st.disk_used || 0)} / ${fmtBytes(st.disk_max)}` : undefined,
     type: ps.map((p) => PLATFORM[p.platform] || p.platform).join(', '), up: fmtUptime(st.uptime),
@@ -908,7 +918,7 @@ function renderSummary() {
       h('div', { class: 'sumrow head' }, h('span', {}, mine ? ['Your order · ', h('button', { class: 'lnk', title: 'Back to fullest first', onclick: () => { sumOrder = []; store('sumorder', '[]'); render(); } }, 'Reset')] : 'Fullest first · drag ⠿ to reorder'), h('span', {}, 'CPU'), h('span', {}, 'Memory'), h('span', {}, 'Disk')),
       machines.map(([node, m]) => { const row = h('div', { class: 'sumrow' },
         h('span', { class: 'sumgrip', title: 'Drag to reorder', onpointerdown: (e) => startSumDrag(e, row) }, '⠿'),
-        who(m.off || node.online === false ? 'bad' : issueBy.get(node.id) || 'ok', node.name, [m.type, m.guests, m.up ? 'up ' + m.up : null].filter(Boolean).join(' · '), () => select(node.id, true)),
+        who(m.off || node.online === false ? 'bad' : issueBy.get(node.id) || 'ok', node.name, [m.type, m.guests, m.up ? 'up ' + m.up : null, m.temp].filter(Boolean).join(' · '), () => select(node.id, true)),
         cell(m.cpu, undefined, 'CPU'), cell(m.mem, m.memText, m.byContainers ? 'Containers' : 'Mem'), cell(m.disk, m.diskText, 'Disk')); row.dataset.id = node.id; return row; }),
       machines.some(([, m]) => m.byContainers) ? h('div', { class: 'sm', style: 'margin-top:10px;white-space:normal' }, 'For a Docker host, memory is what its containers use, and Docker does not report how full the disk is.') : null)
       : h('div', { class: 'card empty' }, 'Add a Proxmox, Portainer, Synology or pfSense source in Settings to see how busy each machine is.'),

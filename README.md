@@ -44,6 +44,11 @@ leases and ARP table to give an address and name to devices the controller knows
 
 A source that fails shows red in the header and in Settings with the reason; the rest keeps working.
 
+Proxmox does not report temperatures. If a Proxmox host also runs Netdata on its usual port
+(19999), Burrow reads the processor temperature from it with no extra setting. The Summary shows
+it for the host and, as "62 °C on host", for each virtual machine that runs there, and a host at
+85 °C or more is listed as an issue.
+
 If a source stops answering because its device was given a new address, Burrow says so: it
 remembers which device answered at each source's address, and when the map shows that device
 somewhere else, Settings offers a **Use _new address_** button. Burrow tries the saved login there

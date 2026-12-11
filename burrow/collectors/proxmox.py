@@ -9,6 +9,23 @@ from ..util import find_macs, host_of, resolve
 
 _LXC_IP = re.compile(r"ip=(\d{1,3}(?:\.\d{1,3}){3})")
 CONFIG_TTL = 600
+NO_TEMP_TTL = 900   # how long a host that gave no temperature is left alone
+
+
+def cpu_temp(metrics):
+    """The processor's temperature from Netdata's sensor charts: the whole-chip reading if there is one, else the hottest core."""
+    whole, cores = [], []
+    for name, chart in (metrics or {}).items():
+        low = name.lower()
+        if not low.startswith("sensors.temperature_") or not low.endswith("_input"):
+            continue
+        if not any(chip in low for chip in ("coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu-thermal")):
+            continue
+        values = [d.get("value") for d in (chart.get("dimensions") or {}).values() if isinstance(d.get("value"), (int, float))]
+        if values:
+            (whole if any(k in low for k in ("package", "tctl", "tdie")) else cores).append(max(values))
+    found = whole or cores
+    return round(max(found)) if found and 0 < max(found) < 150 else None
 
 
 class Proxmox:
@@ -23,6 +40,22 @@ class Proxmox:
         self.sem = asyncio.Semaphore(6)
         self.cache = {}  # (node, vmid) -> (fetched_at, macs, ips)
         self.pause = 2   # seconds between looks at a running task
+        self.no_temp = {}  # host address -> when it last gave no temperature
+        self.plain = httpx.AsyncClient(timeout=3)
+
+    async def _temp(self, ip):
+        """Proxmox does not report temperatures. If the host also runs Netdata, its sensor readings are read from there."""
+        if not ip or time.time() - self.no_temp.get(ip, 0) < NO_TEMP_TTL:
+            return None
+        try:
+            r = await self.plain.get(f"http://{ip}:19999/api/v1/allmetrics", params={"format": "json", "filter": "sensors.temperature_*_input"})
+            r.raise_for_status()
+            temp = cpu_temp(r.json())
+        except Exception:
+            temp = None
+        if temp is None:
+            self.no_temp[ip] = time.time()
+        return temp
 
     async def _get(self, path):
         r = await self.client.get(f"{self.url}/api2/json{path}")
@@ -97,8 +130,10 @@ class Proxmox:
         nics = await asyncio.gather(*(self._nics(g) for g in guests))
 
         hosts = {}
+        ip_of = {n["node"]: node_ip.get(n["node"]) or (resolve(host_of(self.url)) if len(pve_nodes) == 1 else None) for n in pve_nodes}
+        temps = dict(zip(ip_of, await asyncio.gather(*(self._temp(ip) for ip in ip_of.values()))))
         for n in pve_nodes:
-            ip = node_ip.get(n["node"]) or (resolve(host_of(self.url)) if len(pve_nodes) == 1 else None)
+            ip = ip_of[n["node"]]
             hosts[n["node"]] = {
                 "platform": "proxmox", "name": n["node"], "url": self.url,
                 "match": {"ips": [ip] if ip else [], "names": [n["node"]]},
@@ -106,7 +141,7 @@ class Proxmox:
                     "online": n.get("status") == "online",
                     "cpu": round(n.get("cpu", 0) * 100, 1), "cpus": n.get("maxcpu"),
                     "mem_used": n.get("mem"), "mem_max": n.get("maxmem"), "uptime": n.get("uptime"),
-                    "disk_used": n.get("disk"), "disk_max": n.get("maxdisk"),
+                    "disk_used": n.get("disk"), "disk_max": n.get("maxdisk"), "temp": temps.get(n["node"]),
                 },
                 "workloads": [],
             }
