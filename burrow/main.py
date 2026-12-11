@@ -4,9 +4,11 @@ import json
 import os
 import logging
 import secrets
+import ipaddress
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Request, Response
@@ -106,12 +108,38 @@ def explain(e):
 
 def to_cfg(src):
     """Stored source -> the dict a collector takes."""
-    cfg = {k: v for k, v in src.items() if v not in ("", None) and k not in ("id", "auth")}
+    cfg = {k: v for k, v in src.items() if v not in ("", None) and k not in ("id", "auth", "seen")}
     if isinstance(cfg.get("unifi_os"), str):
         cfg["unifi_os"] = cfg["unifi_os"] == "true"
     if "port" in cfg:
         cfg["port"] = int(cfg["port"])
     return cfg
+
+
+def address_of(src):
+    """Which setting holds a source's address, and the host in it."""
+    key = "host" if src.get("host") else "url"
+    value = str(src.get(key) or "")
+    return key, urlsplit(value if "://" in value else "//" + value).hostname or ""
+
+
+def moved_to(src, nodes):
+    """Where a source that stopped answering seems to be now: the device last seen at its address, found at another."""
+    host = address_of(src)[1]
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    seen = src.get("seen") or {}
+    nodes = [n for n in nodes if n.get("ip") and n.get("kind") != "group"]
+    same = [n for n in nodes if seen.get("mac") and n.get("mac") == seen["mac"]]
+    by = "mac"
+    if not same:
+        names = {str(x).lower() for x in (src.get("name"), seen.get("name")) if x}
+        same, by = [n for n in nodes if (n.get("name") or "").lower() in names], "name"
+    if len(same) != 1 or same[0]["ip"] == host or same[0].get("online") is False:
+        return None
+    return {"ip": same[0]["ip"], "name": same[0].get("name") or "", "by": by}
 
 
 async def run_once(collector):
@@ -184,8 +212,9 @@ class Poller:
             leases += data.get("leases") or []
             hosts += [{**h, "source": sid, "workloads": [dict(w) for w in h["workloads"]]} for h in data["hosts"]]
         built = model.build(nodes, hosts, store.data.get("links"), pins, leases)
-        sources = [{"id": s, **statuses[s]} for s in order]
         rename(built)
+        self._follow(order, statuses, built)
+        sources = [{"id": s, **statuses[s]} for s in order]
         if store.data.get("webcheck", True):
             webcheck.annotate(built)
             asyncio.create_task(webcheck.run(built))
@@ -195,6 +224,30 @@ class Poller:
         send = due_messages(fresh)
         if send and notifying():
             asyncio.create_task(notify(send))
+
+    def _follow(self, order, statuses, built):
+        """Remembers which device answers at each working source's address, and says where it went if it stops."""
+        changed = False
+        for sid in order:
+            src, st = store.get(sid), statuses[sid]
+            st.pop("moved", None)
+            if not src:
+                continue
+            if st.get("ok"):
+                host = address_of(src)[1]
+                node = next((n for n in built if n.get("ip") == host and n.get("mac")), None)
+                seen = {"mac": node["mac"], "name": node.get("name") or ""} if node else None
+                if seen and seen["mac"] != (src.get("seen") or {}).get("mac"):  # a new name alone is not worth a save
+                    src["seen"], changed = seen, True
+            elif st.get("ok") is False:
+                hint = moved_to(src, built)
+                if hint:
+                    st["moved"] = hint
+        if changed:
+            try:
+                store.save()
+            except Exception:
+                log.warning("could not save which device each source is")
 
     async def _loop(self, sid, name, collector, statuses, order, devices):
         while True:
@@ -900,6 +953,33 @@ async def edit_source(source_id: str, request: Request, body: dict = Body(...)):
     save_or_fail()
     await poller.reload()
     return public(src)
+
+
+@app.post("/api/sources/{source_id}/move")
+async def move_source(source_id: str, request: Request):
+    """Points a source that stopped answering at the address its device has now, if it answers there."""
+    require_admin(request)
+    existing = store.get(source_id)
+    if not existing:
+        raise HTTPException(404, "No such source.")
+    live = next((s for s in state.get("sources") or [] if s.get("id") == source_id), {})
+    hint = moved_to(existing, state.get("nodes") or []) if live.get("ok") is False else None
+    if not hint:
+        raise HTTPException(400, "Burrow does not see this device at another address right now.")
+    key, host = address_of(existing)
+    src = {**existing, key: existing[key].replace(host, hint["ip"], 1)}
+    collector = TYPES[src["type"]](to_cfg(src))
+    try:
+        _, status = await run_once(collector)
+    finally:
+        await close(collector)
+    if not status["ok"]:
+        raise HTTPException(400, f"Tried {hint['ip']}: {status['error']} Nothing was changed.")
+    store.data["sources"][store.data["sources"].index(existing)] = src
+    poller.last.pop(source_id, None)
+    save_or_fail()
+    await poller.reload()
+    return {"ok": True, "address": src[key]}
 
 
 scan_job = {"task": None, "report": {}, "result": None, "error": None}

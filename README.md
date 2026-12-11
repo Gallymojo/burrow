@@ -44,6 +44,11 @@ leases and ARP table to give an address and name to devices the controller knows
 
 A source that fails shows red in the header and in Settings with the reason; the rest keeps working.
 
+If a source stops answering because its device was given a new address, Burrow says so: it
+remembers which device answered at each source's address, and when the map shows that device
+somewhere else, Settings offers a **Use _new address_** button. Burrow tries the saved login there
+and switches only if it answers. A fixed address on the router is still the better cure.
+
 **Find services** in Settings goes through every address on the networks your devices sit on (up
 to eight /24s) and lists the Proxmox, Synology, Portainer and ESXi it finds that have no source yet,
 with the address filled in so you only add the login. It looks at about thirty common web ports plus

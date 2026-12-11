@@ -292,3 +292,4 @@ table.dev.wl td { overflow: hidden; text-overflow: ellipsis; }
   .sumrow[data-id] .who + .bar { grid-column: 2; }
 }
 body.sumdragging { user-select: none; cursor: grabbing; }
+.sm.moved { margin-top: 6px; white-space: normal; } .sm.moved button { margin-left: 6px; padding: 3px 10px; }

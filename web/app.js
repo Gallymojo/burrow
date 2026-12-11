@@ -705,8 +705,9 @@ function findIssues() {
       'Settings shows the two lines to add to the stack. Download a backup first.', { view: 'settings' });
   }
   for (const s of S.sources) {
-    if (s.ok === false) add(s.stale ? 'warn' : 'bad', `${s.name} is not answering`, (s.error || '') + (s.stale ? ' The map shows what it last reported.' : ''),
-      'Check its address and login in Settings.', { view: 'settings', keys: ['source:' + s.id] });
+    if (s.ok === false) add(s.stale ? 'warn' : 'bad', s.moved ? `${s.name} has a new address` : `${s.name} is not answering`,
+      (s.moved ? movedText(s.moved) + ' Burrow is still asking the old one. ' : (s.error || '')) + (s.stale ? ' The map shows what it last reported.' : ''),
+      s.moved ? `Settings has a button to switch it to ${s.moved.ip}.` : 'Check its address and login in Settings.', { view: 'settings', keys: ['source:' + s.id] });
   }
   for (const n of S.nodes) {
     if (n.kind === 'group') continue;
@@ -1038,6 +1039,13 @@ function passwordForm(first) {
   setTimeout(() => pw.focus());
   return form;
 }
+// A source that stopped answering, whose device the map now sees somewhere else.
+function movedText(m) { return m.by === 'mac' ? `This device is now at ${m.ip}.` : `A device named "${m.name}" is at ${m.ip}.`; }
+async function useNewAddress(src, m, btn) {
+  btn.disabled = true; btn.textContent = `Trying ${m.ip}…`;
+  try { await api('POST', `api/sources/${src.id}/move`); } catch (e) { alert(e.message); }
+  await openSettings(); refresh();
+}
 function sourceList() {
   const types = st.data.types;
   const cards = st.data.sources.map((src) => {
@@ -1048,7 +1056,9 @@ function sourceList() {
       h('div', { class: 'grow' },
         h('div', { class: 'nm' }, src.name || (types[src.type] || {}).label || src.type, h('span', { class: 'chip' }, (types[src.type] || {}).label || src.type)),
         h('div', { class: 'sm' }, src.url || src.host || ''),
-        h('div', { class: 'sm' + (live.ok === false ? ' err' : '') }, status)),
+        h('div', { class: 'sm' + (live.ok === false ? ' err' : '') }, status),
+        live.moved ? h('div', { class: 'sm moved' }, movedText(live.moved) + ' ',
+          h('button', { class: 'primary', title: 'Burrow tries the saved login at the new address and switches only if it answers', onclick: (e) => useNewAddress(src, live.moved, e.target) }, `Use ${live.moved.ip}`)) : null),
       h('button', { class: 'ghost', onclick: () => editSource(src) }, 'Edit'),
       h('button', { class: 'ghost', onclick: async () => {
         if (!confirm(`Remove "${src.name || src.type}" from Burrow?`)) return;
